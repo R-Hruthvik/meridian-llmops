@@ -25,6 +25,8 @@ web-articles/
 !CONTEXT.md
 !CONTRIBUTING.md
 !CHANGELOG.md
+# Golden retrieval fixtures for evals/eval_retrieval.py; needed on a fresh clone.
+!evals/fixtures/*.md
 # docs/ holds versioned design specs, ADRs and agent guidance — keep it tracked.
 # (scoped ignores for the few generated/scratch files live inside docs/ itself)
 *.db
@@ -34,3 +36,5 @@ web/coverage/
 
 
 
+
+!evals/FIXTURE_SOURCES.md
