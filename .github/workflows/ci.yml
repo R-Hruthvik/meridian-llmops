@@ -89,6 +89,22 @@ jobs:
           uv run --frozen pytest tests/test_phase5_auth.py
           -k every_rag_and_gateway_route_is_authenticated_except_health -v
 
+      - name: Evaluate retrieval quality
+        run: >-
+          uv run --frozen python evals/eval_retrieval.py
+          --thresholds evals/thresholds.json
+          --docs evals/fixtures
+          --report "$RUNNER_TEMP/retrieval_report.json"
+          --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload retrieval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrieval-report
+          path: ${{ runner.temp }}/retrieval_report.json
+          if-no-files-found: ignore
+
   frontend:
     name: Frontend Tests & Secret-Free Build
     runs-on: ubuntu-latest
