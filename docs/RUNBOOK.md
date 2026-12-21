@@ -74,7 +74,7 @@ Check the HTTP status and response detail, then inspect the API process logs for
    curl -fsS -H "X-API-Key: $API_KEY" "$API_URL/v1/documents/<document-id>/chunks"
    ```
 
-3. Compare parsed text with the source using `scripts/chunk_report.py`. For PDF, inspect parser warnings and page coverage; OCR is not performed by this pipeline.
+3. Compare parsed text with the source using `scripts/chunk_report.py`. For PDF, inspect parser warnings and page coverage; OCR runs only on pages without usable embedded text.
 4. Compare the tenant's document and vector counts from authenticated `GET /health`, and review the live index report with an admin key. The app's catalog is disk-backed and Qdrant stores the searchable vectors.
 
 ## Slow retrieval or query
