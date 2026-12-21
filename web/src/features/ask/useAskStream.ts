@@ -35,18 +35,18 @@ import {
 /* Pipeline helpers                                                           */
 /* -------------------------------------------------------------------------- */
 
-const STAGE_ORDER: readonly PipelineStageId[] = [
+type StreamStageId = Exclude<PipelineStageId, 'rerank'>;
+
+const STAGE_ORDER: readonly StreamStageId[] = [
   'guardrail',
   'retrieval',
-  'rerank',
   'generation',
   'verification',
 ];
 
-const STAGE_LABELS: Record<PipelineStageId, string> = {
+const STAGE_LABELS: Record<StreamStageId, string> = {
   guardrail: 'Guardrails',
   retrieval: 'Retrieve',
-  rerank: 'Rerank',
   generation: 'Generate',
   verification: 'Verify',
 };
@@ -67,6 +67,7 @@ export function activateStage(stages: PipelineStage[], id: PipelineStageId): Pip
   const target = stages.findIndex((stage) => stage.id === id);
   if (target === -1) return stages;
   return stages.map((stage, index) => {
+    if (stage.status === 'failed') return stage;
     if (index < target) return stage.status === 'complete' ? stage : { ...stage, status: 'complete' };
     if (index === target) return stage.status === 'complete' ? stage : { ...stage, status: 'active' };
     return stage;
@@ -85,6 +86,7 @@ export function completeStage(
   const activated = activateStage(stages, id);
   return activated.map((stage, index) => {
     if (index === target) {
+      if (stage.status === 'failed') return stage;
       return {
         ...stage,
         status: 'complete',
@@ -104,6 +106,13 @@ export function completePipeline(stages: PipelineStage[]): PipelineStage[] {
   return stages.map((stage) => (stage.status === 'failed' ? stage : { ...stage, status: 'complete' }));
 }
 
+/** Mark `id` failed without advancing the pipeline. */
+function failStage(stages: PipelineStage[], id: PipelineStageId): PipelineStage[] {
+  return stages.map((stage) =>
+    stage.id === id && stage.status !== 'failed' ? { ...stage, status: 'failed' } : stage,
+  );
+}
+
 const TOKEN_EVENTS = new Set(['token', 'delta', 'answer_delta', 'message_delta', 'chunk']);
 const TERMINAL_EVENTS = new Set(['final', 'done', 'complete', 'result', 'answer_complete']);
 const ERROR_EVENTS = new Set(['error', 'failed', 'failure']);
@@ -113,7 +122,6 @@ export function resolveStageId(name: string, hint: string): PipelineStageId | nu
   const haystack = `${name} ${hint}`.toLowerCase();
   if (/guard|policy|safety|sanitiz|input_check/.test(haystack)) return 'guardrail';
   if (/verif|citation|judge|grounded|numeric/.test(haystack)) return 'verification';
-  if (/rerank|re-rank|rank/.test(haystack)) return 'rerank';
   if (/retriev|search|dense|sparse|hybrid|recall|expand/.test(haystack)) return 'retrieval';
   if (/gener|synth|answer|compose|llm|draft/.test(haystack)) return 'generation';
   return null;
@@ -241,7 +249,12 @@ export function useAskStream(): UseAskStreamResult {
       controllerRef.current = controller;
 
       // Mutable stream-local state (object avoids closure narrowing pitfalls).
-      const stream = { response: null as QueryResponse | null, sawToken: false, failure: null as Error | null };
+      const stream = {
+        response: null as QueryResponse | null,
+        sawToken: false,
+        failure: null as Error | null,
+        errorMessage: null as string | null,
+      };
 
       const setStages = (updater: (stages: PipelineStage[]) => PipelineStage[]) => {
         patch(assistantId, (message) => ({ ...message, pipeline: updater(message.pipeline) }));
@@ -296,14 +309,15 @@ export function useAskStream(): UseAskStreamResult {
       const finish = (status: AskMessageStatus, extra?: Partial<AskMessage>) => {
         flush();
         patch(assistantId, (message) => {
+          const nextStatus = status === 'complete' && message.status === 'error' ? 'error' : status;
           const wallClock = Date.now() - (message.startedAt ?? startedAt);
           const reported = stream.response?.execution_time_ms ?? 0;
           return {
             ...message,
-            status,
+            status: nextStatus,
             completedAt: Date.now(),
             elapsedMs: reported > 0 ? reported : wallClock,
-            pipeline: status === 'complete' ? completePipeline(message.pipeline) : message.pipeline,
+            pipeline: nextStatus === 'complete' ? completePipeline(message.pipeline) : message.pipeline,
             ...extra,
           };
         });
@@ -321,6 +335,8 @@ export function useAskStream(): UseAskStreamResult {
         }
 
         if (TERMINAL_EVENTS.has(name)) {
+          if (stream.errorMessage !== null) return;
+          flush();
           adopt(data);
           setStages(completePipeline);
           finish('complete');
@@ -330,7 +346,15 @@ export function useAskStream(): UseAskStreamResult {
         if (ERROR_EVENTS.has(name)) {
           const message = asString(payload.detail ?? payload.message ?? payload.error, 'Stream error');
           stream.failure = new Error(message);
-          patch(assistantId, (current) => ({ ...current, status: 'error', error: message }));
+          stream.errorMessage = message;
+          patch(assistantId, (current) => ({
+            ...current,
+            status: 'error',
+            error: message,
+            pipeline: current.pipeline.map((stage) =>
+              stage.status === 'active' ? { ...stage, status: 'failed' } : stage,
+            ),
+          }));
           return;
         }
 
@@ -341,16 +365,40 @@ export function useAskStream(): UseAskStreamResult {
           return;
         }
 
-        const detail = asString(payload.detail ?? payload.action_taken ?? payload.status);
-        const reportedMs = asNumber(payload.ms ?? payload.duration_ms ?? payload.elapsed_ms, Number.NaN);
-        setStages((stages) =>
-          completeStage(
-            stages,
-            stageId,
-            detail.length > 0 ? detail : null,
-            Number.isFinite(reportedMs) ? reportedMs : null,
-          ),
+        const status = asString(payload.status).toLowerCase();
+        const isFailed = status === 'failed' || status === 'error';
+        const isStarted = status === 'started' || status === 'in_progress' || status === 'running';
+        const isCompleted =
+          !isFailed &&
+          (status === 'complete' || status === 'completed' || /_complet(?:e|ed)$/.test(name));
+        const chunkIds = Array.isArray(payload.chunk_ids)
+          ? payload.chunk_ids.filter((id): id is string => typeof id === 'string')
+          : [];
+        const lifecycleStatus =
+          status === 'started' ||
+          status === 'in_progress' ||
+          status === 'running' ||
+          status === 'complete' ||
+          status === 'completed';
+        const rawDetail = asString(
+          payload.detail ?? payload.action_taken ?? (lifecycleStatus ? '' : payload.status),
         );
+        const detail =
+          rawDetail.length > 0
+            ? rawDetail
+            : stageId === 'retrieval' && chunkIds.length > 0
+              ? `${chunkIds.length} chunks`
+              : null;
+        const reportedMs = asNumber(payload.ms ?? payload.duration_ms ?? payload.elapsed_ms, Number.NaN);
+        const ms = Number.isFinite(reportedMs) ? reportedMs : null;
+
+        if (isFailed) {
+          setStages((stages) => failStage(stages, stageId));
+        } else if (isStarted) {
+          setStages((stages) => activateStage(stages, stageId));
+        } else if (isCompleted) {
+          setStages((stages) => completeStage(stages, stageId, detail, ms));
+        }
 
         if (stageId === 'retrieval') {
           const results = normalizeSearchResults(payload);
@@ -408,6 +456,11 @@ export function useAskStream(): UseAskStreamResult {
             completedAt: Date.now(),
             elapsedMs: Date.now() - (message.startedAt ?? startedAt),
           }));
+          return;
+        }
+
+        if (stream.errorMessage !== null) {
+          finish('error');
           return;
         }
 
