@@ -7,7 +7,7 @@ PYTHON ?= uv run python
 help:
 	@printf '%s\n' \
 	  'setup           Install Python and frontend dependencies' \
-	  'up              Start Qdrant with Docker Compose' \
+	  'up              Start Qdrant with Docker Compose (requires docker-compose.yml)' \
 	  'ingest DIR=...  Ingest files from a directory (default: sample_docs)' \
 	  'retrieval-check Run the retrieval smoke check' \
 	  'test            Run tests/ and evals/ with pytest' \
@@ -19,7 +19,19 @@ setup:
 	npm --prefix web ci
 
 up:
-	docker compose up -d qdrant
+	@if [ "${VECTOR_BACKEND:-}" = "qdrant_local" ]; then \
+		echo "VECTOR_BACKEND=qdrant_local: embedded Qdrant is used; no container needed."; \
+	elif [ -n "${QDRANT_HOST:-}" ] || [ -n "${QDRANT_PORT:-}" ]; then \
+		echo "External Qdrant configured (QDRANT_HOST/QDRANT_PORT); skipping Docker Compose."; \
+	elif [ ! -f docker-compose.yml ]; then \
+		echo "Error: docker-compose.yml is missing; cannot start server Qdrant with Docker Compose." >&2; \
+		echo "Use embedded local Qdrant instead: VECTOR_BACKEND=qdrant_local ./start.sh" >&2; \
+		echo "Or point at an external Qdrant server: QDRANT_HOST=... QDRANT_PORT=... ./start.sh" >&2; \
+		echo "Then verify with ./start.sh --check-qdrant." >&2; \
+		exit 1; \
+	else \
+		docker compose up -d qdrant; \
+	fi
 
 ingest:
 	$(PYTHON) scripts/ingest_folder.py "$(DIR)" --recursive
