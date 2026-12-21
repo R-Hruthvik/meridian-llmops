@@ -10,7 +10,7 @@ help:
 	  'ingest DIR=...  Ingest files from a directory (default: sample_docs)' \
 	  'retrieval-check Run the retrieval smoke check' \
 	  'test            Run tests/ and evals/ with pytest' \
-	  'eval            Run retrieval evaluation with reranking disabled' \
+	  'eval            Run the golden retrieval evaluation against thresholds' \
 	  'reindex         Rebuild the configured Qdrant collection'
 
 setup:
@@ -23,6 +23,9 @@ up:
 ingest:
 	$(PYTHON) scripts/ingest_folder.py "$(DIR)" --recursive
 
+retrieval-check:
+	$(PYTHON) scripts/retrieval_check.py --questions evals/retrieval_smoke.json --docs sample_docs
+
 bench-baseline:
 	$(PYTHON) scripts/bench_baseline.py --skip-full-query
 
@@ -30,7 +33,7 @@ test:
 	$(PYTHON) -m pytest tests/ evals/ -v
 
 eval:
-	$(PYTHON) scripts/eval_retrieval.py --reranker none
+	$(PYTHON) evals/eval_retrieval.py --thresholds evals/thresholds.json
 
 reindex:
 	$(PYTHON) scripts/reindex.py
