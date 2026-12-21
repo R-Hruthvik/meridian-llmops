@@ -14,7 +14,7 @@ build/
 .meridian_knowledge_base.json
 storage/
 web-articles/
-web/node_modules/
+node_modules/
 web/dist/
 .opencode/
 sample_docs/
