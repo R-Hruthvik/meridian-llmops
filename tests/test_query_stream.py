@@ -296,3 +296,101 @@ async def test_stream_surfaces_graph_error_then_done(monkeypatch):
         .split("\n", 1)[0]
     )
     assert error_payload["message"]
+
+
+_DONE_KEYS = {
+    "query",
+    "answer",
+    "source_chunks",
+    "sources",
+    "entities",
+    "cycle_count",
+    "verified",
+    "refusal",
+    "execution_time_ms",
+    "degraded_reason",
+    "serving_provider",
+    "serving_model",
+    "serving",
+    "answer_status",
+    "verification",
+    "request_id",
+    "trace_id",
+    "review_status",
+    "provider",
+    "model",
+    "timings_ms",
+    "usage",
+    "debug",
+}
+
+
+def test_stream_done_frame_carries_full_query_response(monkeypatch):
+    answer = "Meridian streams answers over SSE [1]."
+    _install_answer_graph(monkeypatch, answer)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream",
+            headers=AUTH,
+            json={"query": "How does Meridian stream answers?", "top_k": 3},
+        )
+    assert response.status_code == 200
+    frames = _frames(response)
+    assert frames[-1][0] == "done"
+    payload = frames[-1][1]
+
+    assert _DONE_KEYS <= set(payload)
+    assert payload["answer"] == answer
+    assert isinstance(payload["source_chunks"], list) and payload["source_chunks"]
+    assert payload["source_chunks"][0]["chunk_id"] == "chunk-stream"
+    assert payload["source_chunks"][0]["metadata"]["filename"] == "stream.md"
+    assert payload["sources"] == payload["source_chunks"]
+    assert isinstance(payload["verification"], dict)
+    assert payload["verification"]["status"] == "citations_ok"
+    assert payload["verification"]["status"] == frames[-2][1]["status"]
+    assert isinstance(payload["serving_provider"], str) and payload["serving_provider"]
+    assert isinstance(payload["serving_model"], str) and payload["serving_model"]
+    assert isinstance(payload["usage"], dict)
+    assert {"prompt_tokens", "completion_tokens", "total_tokens"} <= set(payload["usage"])
+    assert isinstance(payload["timings_ms"]["total"], (int, float))
+    assert isinstance(payload["timings_ms"]["retrieve"], (int, float))
+
+
+def test_stream_done_frame_insufficient_context_offline(monkeypatch):
+    from services.rag_engine import app as app_module
+
+    class _EmptyRetriever:
+        def retrieve(
+            self, query: str, top_k: int = 5, tenant_id: str = "default", debug: bool = False
+        ):
+            return RetrievalResult(query, top_k, [], timings_ms={"total": 1.0})
+
+    llm = FakeStreamingLLM(["unused"])
+    graph = build_rag_agent_graph(
+        retriever=_EmptyRetriever(),
+        graph_store=KnowledgeGraphStore(in_memory=True),
+        llm_client=llm,
+        min_dense_score=0.70,
+        verify_mode="citations",
+    )
+    monkeypatch.setattr(app_module, "agent_graph", graph)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream",
+            headers=AUTH,
+            json={"query": "How does Meridian stream answers?", "top_k": 3},
+        )
+    assert response.status_code == 200
+    frames = _frames(response)
+    assert frames[-1][0] == "done"
+    payload = frames[-1][1]
+
+    assert _DONE_KEYS <= set(payload)
+    assert payload["answer_status"] == "insufficient_context"
+    assert payload["source_chunks"] == []
+    assert payload["verification"]["status"] == "unchecked"
+    assert payload["serving_provider"] is None
+    assert payload["serving_model"] is None
+    assert payload["usage"] is None
+    assert llm.stream_calls == []
+    assert llm.unary_calls == []

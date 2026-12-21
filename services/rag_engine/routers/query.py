@@ -222,6 +222,58 @@ def _finalize_query_result(
     return _FinalizedQueryResult(final_answer, verification, final_state)
 
 
+def _build_query_response(
+    *,
+    query: str,
+    final_answer: Any,
+    final_state: dict[str, Any],
+    verification: VerificationSummary,
+    chunks_data: list[SearchResult],
+    flagged_chunk_ids: set[str],
+    request_id: str,
+    trace_id: str | None,
+    elapsed_ms: float,
+) -> QueryResponse:
+    """Build the full QueryResponse payload shared by streaming and non-streaming routes."""
+    timings_ms = dict(final_state.get("timings_ms") or {})
+    timings_ms["total"] = elapsed_ms
+    provider_value = final_state.get("serving_provider")
+    model_value = final_state.get("serving_model")
+    if final_state.get("is_refusal", False):
+        provider_value, model_value = None, None
+    llm_served = bool(provider_value and model_value)
+    degraded_reason: str | None = final_state.get("generation_error")
+    return QueryResponse(
+        query=query,
+        answer=final_answer,
+        source_chunks=chunks_data,
+        entities=final_state.get("entities", []),
+        cycle_count=final_state.get("cycle_count", 1),
+        verified=verification.status == "supported",
+        refusal=final_state.get("is_refusal", False),
+        execution_time_ms=elapsed_ms,
+        serving_provider=provider_value,
+        serving_model=model_value,
+        serving=ServingProvenance(
+            provider=provider_value,
+            model=model_value,
+            fresh=llm_served,
+        ),
+        degraded_reason=degraded_reason,
+        answer_status=final_state.get("answer_status", "answered"),
+        verification=verification,
+        debug=final_state.get("debug", {}),
+        sources=chunks_data,
+        request_id=request_id,
+        trace_id=trace_id,
+        review_status=ReviewStatus(flagged_chunk_ids=sorted(flagged_chunk_ids)),
+        provider=provider_value,
+        model=model_value,
+        timings_ms=timings_ms,
+        usage=final_state.get("usage"),
+    )
+
+
 @router.post("/v1/query", response_model=QueryResponse)
 async def query_endpoint(
     req: QueryRequest,
@@ -299,51 +351,23 @@ async def query_endpoint(
             span.set_attribute("allowed", not final_state.get("is_refusal", False))
 
     elapsed_ms = (time.perf_counter() - start_time) * 1000
-    timings_ms = dict(final_state.get("timings_ms") or {})
-    timings_ms["total"] = elapsed_ms
-    provider_value = final_state.get("serving_provider")
-    model_value = final_state.get("serving_model")
-    if final_state.get("is_refusal", False):
-        provider_value, model_value = None, None
-    llm_served = bool(provider_value and model_value)
-
     chunks_data = [
         SearchResult.model_validate(chunk) for chunk in final_state.get("retrieved_chunks", [])
     ]
-
-    degraded_reason: str | None = final_state.get("generation_error")
     flagged_chunk_ids = await _review_flags(db, tenant_id) & {
         chunk.chunk_id for chunk in chunks_data
     }
     logger.info("RAG query completed", extra={"request_id": request_id, "trace_id": trace.id})
-    return QueryResponse(
+    return _build_query_response(
         query=req.query,
-        answer=final_answer,
-        source_chunks=chunks_data,
-        entities=final_state.get("entities", []),
-        cycle_count=final_state.get("cycle_count", 1),
-        verified=verification.status == "supported",
-        refusal=final_state.get("is_refusal", False),
-        execution_time_ms=elapsed_ms,
-        serving_provider=provider_value,
-        serving_model=model_value,
-        serving=ServingProvenance(
-            provider=provider_value,
-            model=model_value,
-            fresh=llm_served,
-        ),
-        degraded_reason=degraded_reason,
-        answer_status=final_state.get("answer_status", "answered"),
+        final_answer=final_answer,
+        final_state=final_state,
         verification=verification,
-        debug=final_state.get("debug", {}),
-        sources=chunks_data,
+        chunks_data=chunks_data,
+        flagged_chunk_ids=flagged_chunk_ids,
         request_id=request_id,
         trace_id=trace.id,
-        review_status=ReviewStatus(flagged_chunk_ids=sorted(flagged_chunk_ids)),
-        provider=provider_value,
-        model=model_value,
-        timings_ms=timings_ms,
-        usage=final_state.get("usage"),
+        elapsed_ms=elapsed_ms,
     )
 
 
@@ -364,6 +388,7 @@ async def _stream_query_response(
     is gated ahead of the first token frame. If the graph raises, an ``error``
     frame precedes ``done`` so the stream always terminates cleanly.
     """
+    start_time = time.perf_counter()
     initial_state: dict[str, Any] = {
         "query": sanitized_query,
         "current_search_query": sanitized_query,
@@ -498,14 +523,23 @@ async def _stream_query_response(
             "citations": [chunk.chunk_id for chunk in final_state.get("retrieved_chunks", [])],
         },
     )
-    yield _sse_event(
-        "done",
-        {
-            "request_id": request_id,
-            "answer": final_answer,
-            "answer_status": final_state.get("answer_status", "answered"),
-        },
-    )
+    elapsed_ms = (time.perf_counter() - start_time) * 1000
+    chunks_data = [
+        SearchResult.model_validate(chunk) for chunk in final_state.get("retrieved_chunks", [])
+    ]
+    flagged = set(flagged_chunk_ids or set()) & {chunk.chunk_id for chunk in chunks_data}
+    payload = _build_query_response(
+        query=req.query,
+        final_answer=final_answer,
+        final_state=final_state,
+        verification=verification,
+        chunks_data=chunks_data,
+        flagged_chunk_ids=flagged,
+        request_id=request_id,
+        trace_id=None,
+        elapsed_ms=elapsed_ms,
+    ).model_dump(mode="json", fallback=str)
+    yield _sse_event("done", payload)
 
 
 @router.post("/v1/query/stream")
