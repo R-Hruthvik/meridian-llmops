@@ -49,6 +49,18 @@ llm_client: Any = llm_client_ref
 tracer: Any = tracer_ref
 _runtime_llm_settings = runtime_llm_settings_ref
 
+_SUPPORTED_PROVIDERS = {
+    "openai",
+    "anthropic",
+    "groq",
+    "openrouter",
+    "deepseek",
+    "ollama",
+    "custom",
+    "openai_compatible",
+    "litellm",
+}
+
 
 class TestAndFetchModelsRequest(BaseModel):
     provider: str = Field(
@@ -239,26 +251,26 @@ async def update_llm_settings(
 ):
     """Updates runtime LLM API keys and default model and persists to disk safely."""
     updates = payload.model_dump(exclude_none=True)
+    submitted_provider = updates.pop("provider", None)
+    submitted_model = updates.pop("model", None)
 
     async with _settings_lock:
+        if submitted_provider is not None:
+            candidate = str(submitted_provider).lower()
+            if candidate not in _SUPPORTED_PROVIDERS:
+                raise HTTPException(status_code=400, detail=f"Unsupported provider: {candidate}")
+            submitted_provider = candidate
         if "active_provider" in updates and updates.get("active_provider") is not None:
             candidate = str(updates["active_provider"]).lower()
-            if candidate not in {
-                "openai",
-                "anthropic",
-                "groq",
-                "openrouter",
-                "deepseek",
-                "ollama",
-                "custom",
-                "openai_compatible",
-                "litellm",
-            }:
+            if candidate not in _SUPPORTED_PROVIDERS:
                 raise HTTPException(
                     status_code=400, detail=f"Unsupported active_provider: {candidate}"
                 )
-        selected_provider = (
-            updates.get("active_provider") or _runtime_llm_settings.get("active_provider", "openai")
+        old_active = str(_runtime_llm_settings.get("active_provider", "openai")).lower()
+        selected_provider = str(
+            submitted_provider
+            or updates.get("active_provider")
+            or old_active
         ).lower()
         if updates.get("api_key") is not None:
             updates[f"{selected_provider}_api_key"] = updates["api_key"]
@@ -273,30 +285,27 @@ async def update_llm_settings(
         _runtime_llm_settings.clear()
         _runtime_llm_settings.update(merged)
 
-        # Also update provider_models map if default_model and active_provider were supplied
-        prov = str(_runtime_llm_settings.get("active_provider", "openai")).lower()
-        model = _runtime_llm_settings.get("default_model")
-        if prov and model:
-            if "provider_models" not in _runtime_llm_settings:
-                _runtime_llm_settings["provider_models"] = {}
-            _runtime_llm_settings["provider_models"][prov] = model
+        active_provider = str(_runtime_llm_settings.get("active_provider", "openai")).lower()
+        provider_models = _runtime_llm_settings.setdefault("provider_models", {})
+        if not isinstance(provider_models, dict):
+            provider_models = {}
+            _runtime_llm_settings["provider_models"] = provider_models
+        if submitted_model is not None:
+            provider_models[selected_provider] = submitted_model
+            if selected_provider == active_provider:
+                _runtime_llm_settings["default_model"] = submitted_model
+        if updates.get("default_model") is not None and active_provider:
+            provider_models[active_provider] = updates["default_model"]
         # Normalize provider_models keys to supported providers (lowercase).
-        supported = {
-            "openai",
-            "anthropic",
-            "groq",
-            "openrouter",
-            "deepseek",
-            "ollama",
-            "custom",
-            "litellm",
-            "openai_compatible",
-        }
         pm = _runtime_llm_settings.get("provider_models")
         if isinstance(pm, dict):
             _runtime_llm_settings["provider_models"] = {
-                str(k).lower(): v for k, v in pm.items() if str(k).lower() in supported
+                str(k).lower(): v for k, v in pm.items() if str(k).lower() in _SUPPORTED_PROVIDERS
             }
+        if active_provider != old_active:
+            saved_active_model = _runtime_llm_settings["provider_models"].get(active_provider)
+            if saved_active_model:
+                _runtime_llm_settings["default_model"] = saved_active_model
 
         await asyncio.to_thread(_save_persisted_settings, dict(_runtime_llm_settings))
 

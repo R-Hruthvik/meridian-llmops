@@ -229,3 +229,181 @@ class TestSettingsEndpointPersistence:
         assert "groq_api_key" not in json.loads(settings_path.read_text())
         assert json.loads(secrets_path(settings_path).read_text())["groq_api_key"] == "sk-FRESH"
         assert runtime_state["groq_api_key"] == "sk-FRESH"
+
+
+class TestSettingsProviderTargeting:
+    """Saving credentials for a selected provider never mutates the active provider."""
+
+    def test_saving_non_active_provider_updates_only_that_provider(
+        self, settings_path, runtime_state
+    ):
+        runtime_state.update(
+            {
+                "active_provider": "openai",
+                "openai_api_key": "sk-OPENAI-OLD",
+                "openai_base_url": "https://api.openai.com/v1",
+                "default_model": "gpt-4o-mini",
+                "provider_models": {
+                    "openai": "gpt-4o-mini",
+                    "anthropic": "claude-old",
+                },
+                "anthropic_api_key": "sk-ANTHROPIC-OLD",
+                "anthropic_base_url": "https://api.anthropic.com",
+            }
+        )
+        from services.rag_engine import app as rag_app
+
+        client = TestClient(rag_app.app)
+        res = client.post(
+            "/v1/settings/llm",
+            headers=HDR,
+            json={
+                "provider": "anthropic",
+                "api_key": "sk-ANTHROPIC-NEW",
+                "base_url": "https://anthropic.example/v1",
+                "model": "claude-new",
+            },
+        )
+        assert res.status_code == 200
+        assert runtime_state["active_provider"] == "openai"
+        assert runtime_state["openai_api_key"] == "sk-OPENAI-OLD"
+        assert runtime_state["openai_base_url"] == "https://api.openai.com/v1"
+        assert runtime_state["default_model"] == "gpt-4o-mini"
+        assert runtime_state["provider_models"]["openai"] == "gpt-4o-mini"
+        assert runtime_state["anthropic_api_key"] == "sk-ANTHROPIC-NEW"
+        assert runtime_state["anthropic_base_url"] == "https://anthropic.example/v1"
+        assert runtime_state["provider_models"]["anthropic"] == "claude-new"
+
+        secrets = json.loads(secrets_path(settings_path).read_text())
+        assert secrets["anthropic_api_key"] == "sk-ANTHROPIC-NEW"
+        assert secrets["openai_api_key"] == "sk-OPENAI-OLD"
+
+        resolved = rag_app._resolve_active_llm_config_with_secrets()
+        assert resolved == {
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "api_key": "sk-OPENAI-OLD",
+            "base_url": "https://api.openai.com/v1",
+        }
+
+    def test_omitted_provider_defaults_to_active_provider(self, settings_path, runtime_state):
+        runtime_state.update(
+            {
+                "active_provider": "anthropic",
+                "anthropic_api_key": "sk-ANTHROPIC-OLD",
+                "anthropic_base_url": "https://api.anthropic.com",
+                "openai_api_key": "sk-OPENAI-OLD",
+                "default_model": "claude-old",
+                "provider_models": {"openai": "gpt-4o-mini", "anthropic": "claude-old"},
+            }
+        )
+        from services.rag_engine import app as rag_app
+
+        client = TestClient(rag_app.app)
+        res = client.post(
+            "/v1/settings/llm",
+            headers=HDR,
+            json={
+                "api_key": "sk-ANTHROPIC-NEW",
+                "base_url": "https://anthropic.example/v1",
+                "model": "claude-new",
+            },
+        )
+        assert res.status_code == 200
+        assert runtime_state["active_provider"] == "anthropic"
+        assert runtime_state["anthropic_api_key"] == "sk-ANTHROPIC-NEW"
+        assert runtime_state["anthropic_base_url"] == "https://anthropic.example/v1"
+        assert runtime_state["provider_models"]["anthropic"] == "claude-new"
+        assert runtime_state["default_model"] == "claude-new"
+        assert runtime_state["openai_api_key"] == "sk-OPENAI-OLD"
+        assert runtime_state["provider_models"]["openai"] == "gpt-4o-mini"
+
+    def test_unknown_submitted_provider_rejected_before_key_names_are_built(
+        self, settings_path, runtime_state
+    ):
+        runtime_state.update({"active_provider": "openai", "openai_api_key": "sk-OPENAI-OLD"})
+        from services.rag_engine import app as rag_app
+
+        client = TestClient(rag_app.app)
+        res = client.post(
+            "/v1/settings/llm",
+            headers=HDR,
+            json={"provider": "bogus", "api_key": "sk-BOGUS", "model": "bogus-model"},
+        )
+        assert res.status_code == 400
+        assert res.json()["detail"] == "Unsupported provider: bogus"
+        assert "bogus_api_key" not in runtime_state
+        assert "bogus" not in runtime_state.get("provider_models", {})
+        secret_file = secrets_path(settings_path)
+        assert not secret_file.exists() or "bogus_api_key" not in json.loads(
+            secret_file.read_text()
+        )
+
+    def test_active_provider_switch_with_provider_and_model_resolves_new_model(
+        self, settings_path, runtime_state
+    ):
+        runtime_state.update(
+            {
+                "active_provider": "openai",
+                "openai_api_key": "sk-OPENAI-OLD",
+                "openai_base_url": "https://api.openai.com/v1",
+                "anthropic_api_key": "sk-ANTHROPIC-OLD",
+                "anthropic_base_url": "https://api.anthropic.com",
+                "default_model": "gpt-4o-mini",
+                "provider_models": {"openai": "gpt-4o-mini", "anthropic": "claude-saved"},
+            }
+        )
+        from services.rag_engine import app as rag_app
+
+        client = TestClient(rag_app.app)
+        res = client.post(
+            "/v1/settings/llm",
+            headers=HDR,
+            json={
+                "active_provider": "anthropic",
+                "provider": "anthropic",
+                "model": "claude-new",
+                "api_key": "sk-ANTHROPIC-NEW",
+            },
+        )
+        assert res.status_code == 200
+        assert runtime_state["active_provider"] == "anthropic"
+        assert runtime_state["default_model"] == "claude-new"
+        assert runtime_state["provider_models"]["anthropic"] == "claude-new"
+        resolved = rag_app._resolve_active_llm_config_with_secrets()
+        assert resolved == {
+            "provider": "anthropic",
+            "model": "claude-new",
+            "api_key": "sk-ANTHROPIC-NEW",
+            "base_url": "https://api.anthropic.com",
+        }
+
+    def test_saved_non_active_model_takes_effect_on_provider_switch(
+        self, settings_path, runtime_state
+    ):
+        runtime_state.update(
+            {
+                "active_provider": "openai",
+                "openai_api_key": "sk-OPENAI-OLD",
+                "anthropic_api_key": "sk-ANTHROPIC-OLD",
+                "default_model": "gpt-4o-mini",
+                "provider_models": {"openai": "gpt-4o-mini"},
+            }
+        )
+        from services.rag_engine import app as rag_app
+
+        client = TestClient(rag_app.app)
+        res = client.post(
+            "/v1/settings/llm",
+            headers=HDR,
+            json={"provider": "anthropic", "model": "claude-saved"},
+        )
+        assert res.status_code == 200
+        assert runtime_state["active_provider"] == "openai"
+        assert runtime_state["default_model"] == "gpt-4o-mini"
+
+        res = client.post("/v1/settings/llm", headers=HDR, json={"active_provider": "anthropic"})
+        assert res.status_code == 200
+        assert runtime_state["active_provider"] == "anthropic"
+        assert runtime_state["default_model"] == "claude-saved"
+        assert rag_app._resolve_active_llm_config_with_secrets()["model"] == "claude-saved"
