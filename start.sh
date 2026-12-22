@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 # Meridian LLMOps - Unified Startup Script
 
@@ -30,6 +30,7 @@ print_help() {
     echo "  --build, -b      Build frontend and start server in production mode"
     echo "  --backend-only   Start only the FastAPI RAG engine backend (:8000)"
     echo "  --gateway-only   Start only the AI Gateway proxy (:8001)"
+    echo "  --check-qdrant   Validate Qdrant backend configuration and exit"
     echo "  --help, -h       Show this help message"
     echo ""
     echo "Environment Variables:"
@@ -63,9 +64,106 @@ ensure_frontend_deps() {
     fi
 }
 
+# Read one key from .env (export prefix, whitespace, quotes, inline comments, CRLF).
+dotenv_value() {
+    local key="$1"
+    local file="$ROOT_DIR/.env"
+    local line name value
+    if [ ! -f "$file" ]; then
+        return 0
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in
+            export[[:space:]]*)
+                line="${line#export}"
+                line="${line#"${line%%[![:space:]]*}"}"
+                ;;
+        esac
+        case "$line" in
+            *=*) ;;
+            *) continue ;;
+        esac
+        name="${line%%=*}"
+        name="${name%"${name##*[![:space:]]}"}"
+        if [ "$name" != "$key" ]; then
+            continue
+        fi
+        value="${line#*=}"
+        value="${value#"${value%%[![:space:]]*}"}"
+        case "$value" in
+            \'*)
+                value="${value#\'}"
+                value="${value%%\'*}"
+                ;;
+            \"*)
+                value="${value#\"}"
+                value="${value%%\"*}"
+                ;;
+            *)
+                value="${value%%#*}"
+                value="${value%"${value##*[![:space:]]}"}"
+                ;;
+        esac
+        printf '%s' "$value"
+        return 0
+    done < "$file"
+    return 0
+}
+
+# Match Settings.vector_backend: environment wins, then .env; server Qdrant is the default.
+qdrant_backend() {
+    local backend="${VECTOR_BACKEND:-}"
+    if [ -z "$backend" ]; then
+        backend="$(dotenv_value VECTOR_BACKEND)"
+    fi
+    printf '%s' "${backend:-qdrant}"
+}
+
+# Explicit external Qdrant config (env wins over .env). Settings default localhost:6333 is not "explicit".
+qdrant_external_configured() {
+    if [ -n "${QDRANT_HOST:-}" ] || [ -n "${QDRANT_PORT:-}" ]; then
+        return 0
+    fi
+    if [ -n "$(dotenv_value QDRANT_HOST)" ] || [ -n "$(dotenv_value QDRANT_PORT)" ]; then
+        return 0
+    fi
+    return 1
+}
+
+validate_qdrant_setup() {
+    local backend
+    backend="$(qdrant_backend)"
+    if [ "$backend" = "qdrant_local" ]; then
+        echo -e "${GREEN}Qdrant: embedded local backend (VECTOR_BACKEND=qdrant_local) — skipping Docker Compose and server health check.${NC}"
+        return 0
+    fi
+    if qdrant_external_configured; then
+        echo -e "${GREEN}Qdrant: external server configured via QDRANT_HOST/QDRANT_PORT — skipping Docker Compose requirement; preflight will verify reachability.${NC}"
+        return 0
+    fi
+    if [ ! -f "$ROOT_DIR/docker-compose.yml" ]; then
+        echo -e "${RED}Error: VECTOR_BACKEND=${backend} requires a server Qdrant, but docker-compose.yml is missing.${NC}" >&2
+        echo -e "${YELLOW}Use embedded local Qdrant instead: export VECTOR_BACKEND=qdrant_local (optionally QDRANT_LOCAL_PATH=storage/qdrant).${NC}" >&2
+        echo -e "${YELLOW}Or set QDRANT_HOST/QDRANT_PORT to a reachable external Qdrant server.${NC}" >&2
+        return 1
+    fi
+    return 0
+}
+
 # Bring up Qdrant if Docker is available.
 # `up -d` is idempotent: no-op if already running. Left running on exit (persistent data layer).
 start_docker_stack() {
+    if ! validate_qdrant_setup; then
+        return 1
+    fi
+    if [ "$(qdrant_backend)" = "qdrant_local" ]; then
+        return 0
+    fi
+    if qdrant_external_configured; then
+        return 0
+    fi
     if ! command -v docker >/dev/null 2>&1; then
         echo -e "${YELLOW}Docker not found — skipping Qdrant startup; the app preflight requires a reachable Qdrant instance.${NC}"
         return 0
@@ -89,24 +187,25 @@ import urllib.request
 from packages.core.settings import get_settings
 
 settings = get_settings()
-url = f"http://{settings.qdrant_host}:{settings.qdrant_port}/healthz"
-last_error = None
-for attempt in range(15):
-    try:
-        with urllib.request.urlopen(url, timeout=2) as response:
-            if response.status == 200:
-                break
-    except (OSError, urllib.error.URLError) as error:
-        last_error = error
-    if attempt < 14:
-        time.sleep(2)
-else:
-    print(
-        f"Qdrant is not reachable at {url} ({last_error}). Start it with `docker compose up -d qdrant`, "
-        "or set QDRANT_HOST/QDRANT_PORT to a reachable instance.",
-        file=sys.stderr,
-    )
-    sys.exit(1)
+if settings.vector_backend != "qdrant_local":
+    url = f"http://{settings.qdrant_host}:{settings.qdrant_port}/healthz"
+    last_error = None
+    for attempt in range(15):
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                if response.status == 200:
+                    break
+        except (OSError, urllib.error.URLError) as error:
+            last_error = error
+        if attempt < 14:
+            time.sleep(2)
+    else:
+        print(
+            f"Qdrant is not reachable at {url} ({last_error}). Start it with `docker compose up -d qdrant`, "
+            "set VECTOR_BACKEND=qdrant_local, or set QDRANT_HOST/QDRANT_PORT to a reachable instance.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 try:
     from services.ingestion.embedder import FastEmbedEmbedder
@@ -160,6 +259,13 @@ while [[ $# -gt 0 ]]; do
         --gateway-only)
             MODE="gateway"
             shift
+            ;;
+        --check-qdrant)
+            if validate_qdrant_setup; then
+                exit 0
+            else
+                exit 1
+            fi
             ;;
         --help|-h)
             print_banner
@@ -231,13 +337,15 @@ fi
 
 print_banner
 
-# Start the data-layer containers before launching the app services.
-start_docker_stack
-
+# Skip compose/Qdrant checks for gateway-only mode; the gateway does not use Qdrant.
 if [ "$MODE" != "gateway" ]; then
+    start_docker_stack
     ensure_python_deps
     preflight_app_dependencies
 fi
+
+BACKEND_PID=""
+FRONTEND_PID=""
 
 # Trap function to clean up background processes on Ctrl+C / kill
 cleanup() {
