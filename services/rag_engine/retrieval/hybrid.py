@@ -72,6 +72,8 @@ class RankedChunk:
             "group_key": list(self.group_key),
             "group": self.group,
             "text": self.chunk.text,
+            "score": self.score,
+            "retrieval_method": "hybrid",
             "scores": self.scores,
         }
 

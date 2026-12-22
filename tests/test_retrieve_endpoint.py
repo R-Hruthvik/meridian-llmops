@@ -58,6 +58,9 @@ def test_retrieve_returns_ranked_chunks_with_scores_and_timings(client):
     assert first["text"]
     assert "Qdrant" in first["text"]
     assert {"dense", "bm25", "rrf", "final", "rerank"} <= set(first["scores"])
+    assert isinstance(first["score"], (int, float))
+    assert first["score"] == first["scores"]["final"]
+    assert first["retrieval_method"] == "hybrid"
     assert set(data["timings_ms"]) >= {"embed", "dense", "bm25", "fusion", "rerank", "total"}
 
 
