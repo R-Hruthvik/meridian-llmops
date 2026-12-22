@@ -264,6 +264,37 @@ async def test_token_frames_stream_before_generation_completes(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_clean_stream_emits_multiple_token_frames_incrementally_under_guardrails(monkeypatch):
+    from services.rag_engine.routers.api import _stream_query_response
+
+    gate = asyncio.Event()
+    deltas = ["Meridian ", "streams answers ", "over SSE [1]."]
+    llm = FakeStreamingLLM(deltas, gate=gate)
+    _install_graph(monkeypatch, llm)
+
+    req = QueryRequest(query="How does Meridian stream answers?", top_k=3, max_cycles=1)
+    frames: list[str] = []
+    token_frames = 0
+    async for frame in _stream_query_response(
+        req=req,
+        tenant_id="default",
+        sanitized_query=req.query,
+        request_id="rid",
+        output_guardrails_enabled=True,
+    ):
+        frames.append(frame)
+        if frame.startswith("event: token"):
+            token_frames += 1
+            if token_frames == 1:
+                gate.set()
+
+    assert llm.unary_calls == []
+    assert token_frames >= 2
+    assert _token_text(frames) == "".join(deltas)
+    assert _event_names(frames)[-1] == "done"
+
+
+@pytest.mark.asyncio
 async def test_stream_surfaces_graph_error_then_done(monkeypatch):
     from services.rag_engine.routers.api import _stream_query_response
 
@@ -452,7 +483,7 @@ def test_stream_redacts_pii_in_token_frames(monkeypatch):
 
 
 def test_stream_clean_output_passes_guardrails_untouched(monkeypatch):
-    answer = "Meridian streams answers over SSE [1]."
+    answer = "Meridian streams sk-<your-virtual-key> or sk-OpenAIKey over SSE [1]."
     _install_answer_graph(monkeypatch, answer)
     with TestClient(app) as client:
         response = client.post(

@@ -294,7 +294,8 @@ export function useAskStream(): UseAskStreamResult {
           // views can read serving/timing/trace data without re-parsing events.
           response: normalized,
           content:
-            normalized.answer.length > 0 && normalized.answer.length >= message.content.length
+            normalized.answer.length > 0 &&
+            (normalized.refusal || normalized.answer.length >= message.content.length)
               ? normalized.answer
               : message.content,
           sources:

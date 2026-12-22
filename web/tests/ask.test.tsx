@@ -493,6 +493,34 @@ describe('useAskStream', () => {
     expect(response?.degraded_reason).toBe('provider degraded');
   });
 
+  it('replaces a streamed prefix with the refusal from the done frame', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+    const refusal = {
+      ...ENVELOPE,
+      answer: '[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]',
+      refusal: true,
+      answer_status: 'refused',
+      verified: false,
+    };
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('token', { delta: 'A clean streamed prefix that is much longer than the marker. ' });
+      stream.send('token', { delta: '[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]' });
+      stream.send('done', refusal);
+      stream.close();
+      await tick(90);
+    });
+
+    const assistant = latest?.messages[1];
+    expect(assistant?.content).toBe('[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]');
+    expect(assistant?.refusal).toBe(true);
+  });
+
   it('falls back to POST /v1/query when the stream transport fails', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
