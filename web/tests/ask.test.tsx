@@ -75,6 +75,31 @@ const ENVELOPE = {
   timings_ms: { retrieve: 288 },
 };
 
+const FULL_ENVELOPE = {
+  ...ENVELOPE,
+  sources: [CHUNK],
+  entities: [
+    {
+      name: 'Provider',
+      normalized_name: 'provider',
+      entity_type: 'party',
+      properties: {},
+      document_ids: ['doc_1'],
+      chunk_ids: ['ch_1'],
+    },
+  ],
+  degraded_reason: 'provider degraded',
+  serving_provider: 'openai',
+  serving_model: 'gpt-4.1-mini',
+  debug: { route: 'hybrid' },
+  request_id: 'req_1',
+  trace_id: 'trace_1',
+  provider: 'openai',
+  model: 'gpt-4.1-mini',
+  timings_ms: { retrieve: 288, total: 2140 },
+  usage: { input_tokens: 12, output_tokens: 4 },
+};
+
 function sseFrame(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
@@ -146,7 +171,6 @@ describe('pipeline helpers', () => {
     expect(pipeline.map((stage) => stage.id)).toEqual([
       'guardrail',
       'retrieval',
-      'rerank',
       'generation',
       'verification',
     ]);
@@ -157,11 +181,11 @@ describe('pipeline helpers', () => {
   it('completes a stage and hands the baton to the next one', () => {
     const pipeline = completeStage(createPipeline(), 'retrieval', 'hybrid · 24', 288);
     const retrieval = pipeline.find((stage) => stage.id === 'retrieval');
-    const rerank = pipeline.find((stage) => stage.id === 'rerank');
+    const generation = pipeline.find((stage) => stage.id === 'generation');
     expect(retrieval?.status).toBe('complete');
     expect(retrieval?.detail).toBe('hybrid · 24');
     expect(retrieval?.ms).toBe(288);
-    expect(rerank?.status).toBe('active');
+    expect(generation?.status).toBe('active');
   });
 
   it('maps arbitrary SSE stage names onto canonical stages', () => {
@@ -170,6 +194,7 @@ describe('pipeline helpers', () => {
     expect(resolveStageId('stage', 'dense search')).toBe('retrieval');
     expect(resolveStageId('stage', 'guardrail_input')).toBe('guardrail');
     expect(resolveStageId('stage', 'synthesize')).toBe('generation');
+    expect(resolveStageId('stage', 'rerank')).toBeNull();
     expect(resolveStageId('unknown', '')).toBeNull();
   });
 });
@@ -275,6 +300,197 @@ describe('useAskStream', () => {
     expect(finished?.elapsedMs).toBe(2140);
     expect(finished?.pipeline.every((stage) => stage.status === 'complete')).toBe(true);
     expect(finished?.usedFallback).toBe(false);
+  });
+
+  it('marks started stages active and only completes stages on completion status', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('stage', { name: 'retrieving', status: 'in_progress' });
+      await tick(20);
+    });
+    let assistant = latest?.messages[1];
+    expect(assistant?.pipeline.find((stage) => stage.id === 'guardrail')?.status).toBe('complete');
+    expect(assistant?.pipeline.find((stage) => stage.id === 'retrieval')?.status).toBe('active');
+
+    await act(async () => {
+      stream.send('stage', { name: 'retrieving', status: 'complete', timings_ms: { retrieve: 12 } });
+      await tick(20);
+    });
+    assistant = latest?.messages[1];
+    expect(assistant?.pipeline.find((stage) => stage.id === 'retrieval')?.status).toBe('complete');
+    expect(assistant?.pipeline.find((stage) => stage.id === 'generation')?.status).toBe('active');
+
+    await act(async () => {
+      stream.send('stage', { name: 'verifying', status: 'in_progress' });
+      await tick(20);
+    });
+    assistant = latest?.messages[1];
+    expect(assistant?.pipeline.find((stage) => stage.id === 'generation')?.status).toBe('complete');
+    expect(assistant?.pipeline.find((stage) => stage.id === 'verification')?.status).toBe('active');
+
+    await act(async () => {
+      stream.send('error', { message: 'stop' });
+      stream.close();
+      await tick(60);
+    });
+  });
+
+  it('runs the real backend sequence without a phantom rerank stage', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('stage', { name: 'retrieving', status: 'started' });
+      stream.send('retrieval_complete', { chunk_ids: ['ch_1'], timings_ms: { retrieve: 12 } });
+      stream.send('stage', { name: 'retrieving', status: 'complete', timings_ms: { retrieve: 12 } });
+      stream.send('stage', { name: 'generating', status: 'started' });
+      stream.send('token', { delta: 'Thirty days [1].' });
+      stream.send('stage', { name: 'generating', status: 'complete', timings_ms: { generate: 10 } });
+      stream.send('stage', { name: 'verifying', status: 'started' });
+      stream.send('verification_complete', {
+        status: ENVELOPE.verification.status,
+        citations: ['ch_1'],
+      });
+      stream.send('stage', { name: 'verifying', status: 'complete' });
+      stream.send('done', FULL_ENVELOPE);
+      stream.close();
+      await tick(90);
+    });
+
+    const assistant = latest?.messages[1];
+    expect(assistant?.status).toBe('complete');
+    expect(assistant?.pipeline.map((stage) => stage.id)).toEqual([
+      'guardrail',
+      'retrieval',
+      'generation',
+      'verification',
+    ]);
+    expect(assistant?.pipeline.some((stage) => stage.status === 'active' || stage.status === 'pending')).toBe(
+      false,
+    );
+  });
+
+  it('keeps an error state when an error frame follows partial tokens', async () => {
+    const stream = controlledStream();
+    const fetchMock = vi.fn(async () => stream.response);
+    vi.stubGlobal('fetch', fetchMock);
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('token', { delta: 'Partial ' });
+      await tick(20);
+      stream.send('error', { message: 'provider timeout' });
+      stream.send('done', ENVELOPE);
+      stream.close();
+      await tick(80);
+    });
+
+    const assistant = latest?.messages[1];
+    expect(assistant?.status).toBe('error');
+    expect(assistant?.error).toBe('provider timeout');
+    expect(assistant?.content).toBe('Partial ');
+    expect(latest?.isStreaming).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles retrieval_complete chunk metadata without creating or wiping sources', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('stage', { name: 'retrieving', status: 'started' });
+      stream.send('retrieval_complete', { chunk_ids: ['ch_1', 'ch_2'], timings_ms: { retrieve: 12 } });
+      stream.send('stage', { name: 'retrieving', status: 'complete', timings_ms: { retrieve: 12 } });
+      await tick(20);
+    });
+    let assistant = latest?.messages[1];
+    expect(assistant?.sources).toEqual([]);
+    expect(assistant?.pipeline.find((stage) => stage.id === 'retrieval')?.status).toBe('complete');
+    expect(assistant?.pipeline.find((stage) => stage.id === 'retrieval')?.detail).toBe('2 chunks');
+
+    await act(async () => {
+      stream.send('retrieval_complete', {
+        results: [CHUNK],
+        chunk_ids: ['ch_1'],
+        timings_ms: { retrieve: 14 },
+      });
+      await tick(20);
+    });
+    assistant = latest?.messages[1];
+    expect(assistant?.sources).toHaveLength(1);
+    expect(assistant?.sources[0]?.chunk_id).toBe('ch_1');
+
+    await act(async () => {
+      stream.send('retrieval_complete', { chunk_ids: ['ch_1', 'ch_2'], timings_ms: { total: 20 } });
+      await tick(20);
+    });
+    assistant = latest?.messages[1];
+    expect(assistant?.sources).toHaveLength(1);
+    expect(assistant?.sources[0]?.chunk_id).toBe('ch_1');
+
+    await act(async () => {
+      stream.send('error', { message: 'stop' });
+      stream.close();
+      await tick(60);
+    });
+  });
+
+  it('adopts the full QueryResponse payload from the done frame', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('token', { delta: 'Thirty days [1].' });
+      stream.send('done', FULL_ENVELOPE);
+      stream.close();
+      await tick(90);
+    });
+
+    const assistant = latest?.messages[1];
+    expect(assistant?.status).toBe('complete');
+    expect(assistant?.content).toBe('Thirty days [1].');
+    expect(assistant?.sources).toHaveLength(1);
+    expect(assistant?.sources[0]?.chunk_id).toBe('ch_1');
+    expect(assistant?.verification?.status).toBe('citations_ok');
+
+    const response = assistant?.response;
+    expect(response?.source_chunks).toHaveLength(1);
+    expect(response?.sources).toHaveLength(1);
+    expect(response?.verification.status).toBe('citations_ok');
+    expect(response?.serving).toEqual({ provider: 'openai', model: 'gpt-4.1-mini', fresh: true });
+    expect(response?.serving_provider).toBe('openai');
+    expect(response?.serving_model).toBe('gpt-4.1-mini');
+    expect(response?.usage).toEqual({ input_tokens: 12, output_tokens: 4 });
+    expect(response?.debug).toEqual({ route: 'hybrid' });
+    expect(response?.provider).toBe('openai');
+    expect(response?.model).toBe('gpt-4.1-mini');
+    expect(response?.request_id).toBe('req_1');
+    expect(response?.trace_id).toBe('trace_1');
+    expect(response?.review_status.flagged_chunk_ids).toEqual(['ch_1']);
+    expect(response?.timings_ms.retrieve).toBe(288);
+    expect(response?.entities[0]?.name).toBe('Provider');
+    expect(response?.degraded_reason).toBe('provider degraded');
   });
 
   it('falls back to POST /v1/query when the stream transport fails', async () => {
@@ -409,7 +625,7 @@ describe('useAskStream', () => {
     // A stage DID complete → the pipeline is real; the in-flight stage goes red.
     expect(assistant?.pipeline.find((stage) => stage.id === 'retrieval')?.status).toBe('complete');
     expect(assistant?.pipeline.find((stage) => stage.id === 'guardrail')?.status).toBe('complete');
-    expect(assistant?.pipeline.find((stage) => stage.id === 'rerank')?.status).toBe('failed');
+    expect(assistant?.pipeline.find((stage) => stage.id === 'generation')?.status).toBe('failed');
   });
 
   it('reset clears the thread', async () => {

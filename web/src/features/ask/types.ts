@@ -20,6 +20,12 @@ import type {
 
 export type AskRole = 'user' | 'assistant';
 
+export interface NormalizedQueryResponse extends QueryResponse {
+  debug: Record<string, unknown>;
+  provider: string | null;
+  model: string | null;
+}
+
 export type AskMessageStatus = 'streaming' | 'complete' | 'error' | 'aborted';
 
 export interface AskMessage {
@@ -33,7 +39,7 @@ export interface AskMessage {
   completedAt: number | null;
   status: AskMessageStatus;
   /** Full envelope, populated when the terminal SSE frame (or fallback) lands. */
-  response: QueryResponse | null;
+  response: NormalizedQueryResponse | null;
   sources: SearchResult[];
   verification: VerificationSummary | null;
   pipeline: PipelineStage[];
@@ -297,7 +303,7 @@ function normalizeEntities(input: unknown): Entity[] {
  * answer string. This produces a complete `QueryResponse` either way, so callers
  * never have to guard field-by-field.
  */
-export function normalizeQueryResponse(input: unknown): QueryResponse | null {
+export function normalizeQueryResponse(input: unknown): NormalizedQueryResponse | null {
   if (!isRecord(input)) return null;
 
   const sourceChunks = normalizeSearchResults(input.source_chunks ?? input.sources);
@@ -356,6 +362,7 @@ export function normalizeQueryResponse(input: unknown): QueryResponse | null {
     },
     answer_status: asString(input.answer_status, 'answered'),
     verification,
+    debug: isRecord(input.debug) ? input.debug : {},
     sources,
     request_id:
       input.request_id === null || input.request_id === undefined
@@ -364,6 +371,9 @@ export function normalizeQueryResponse(input: unknown): QueryResponse | null {
     trace_id:
       input.trace_id === null || input.trace_id === undefined ? null : asString(input.trace_id),
     review_status: { flagged_chunk_ids: asStringArray(review.flagged_chunk_ids) },
+    provider:
+      input.provider === null || input.provider === undefined ? null : asString(input.provider),
+    model: input.model === null || input.model === undefined ? null : asString(input.model),
     timings_ms: timingsMs,
     usage: isRecord(input.usage) ? input.usage : null,
   };
