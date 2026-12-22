@@ -407,3 +407,26 @@ class TestSettingsProviderTargeting:
         assert runtime_state["active_provider"] == "anthropic"
         assert runtime_state["default_model"] == "claude-saved"
         assert rag_app._resolve_active_llm_config_with_secrets()["model"] == "claude-saved"
+
+    def test_switch_to_provider_without_saved_model_clears_stale_default(
+        self, settings_path, runtime_state
+    ):
+        runtime_state.update(
+            {
+                "active_provider": "openai",
+                "openai_api_key": "sk-OPENAI-OLD",
+                "anthropic_api_key": "sk-ANTHROPIC-OLD",
+                "default_model": "gpt-4o-mini",
+                "provider_models": {"openai": "gpt-4o-mini"},
+            }
+        )
+        from services.rag_engine import app as rag_app
+
+        client = TestClient(rag_app.app)
+        res = client.post("/v1/settings/llm", headers=HDR, json={"active_provider": "anthropic"})
+        assert res.status_code == 200
+        assert runtime_state["active_provider"] == "anthropic"
+        assert runtime_state["default_model"] is None
+        resolved = rag_app._resolve_active_llm_config_with_secrets()
+        assert resolved["provider"] == "anthropic"
+        assert resolved["model"] == "claude-3-5-sonnet-20241022"

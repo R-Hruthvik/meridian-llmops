@@ -304,8 +304,9 @@ async def update_llm_settings(
             }
         if active_provider != old_active:
             saved_active_model = _runtime_llm_settings["provider_models"].get(active_provider)
-            if saved_active_model:
-                _runtime_llm_settings["default_model"] = saved_active_model
+            # Resolver prefers default_model, so a stale model from the old provider
+            # would otherwise be sent to the new one. None falls back to its default.
+            _runtime_llm_settings["default_model"] = saved_active_model or None
 
         await asyncio.to_thread(_save_persisted_settings, dict(_runtime_llm_settings))
 
