@@ -13,8 +13,10 @@ from packages.core.models import GuardrailResult
 from services.gateway.auth import validate_auth_configuration, verify_api_key
 from services.gateway.client import LiteLLMClient
 from services.gateway.guardrails.input_rails import InputGuardrails
+from services.gateway.guardrails.output_rails import OutputGuardrails
 
 guardrails = InputGuardrails()
+output_guardrails = OutputGuardrails()
 litellm_client = LiteLLMClient()
 
 
@@ -90,6 +92,22 @@ async def check_guardrails_post(
     return guardrails.evaluate(payload.text)
 
 
+def _sanitize_output_value(value):
+    if isinstance(value, str):
+        return output_guardrails.evaluate(value).sanitized_text
+    if isinstance(value, list):
+        return [_sanitize_output_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _sanitize_output_value(item) for key, item in value.items()}
+    return value
+
+
+def _apply_output_guardrails(response: dict) -> dict:
+    """Screen every string field, including mirrored raw provider payloads."""
+    sanitized = _sanitize_output_value(response)
+    return sanitized if isinstance(sanitized, dict) else response
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(
     req: ChatCompletionRequest,
@@ -129,4 +147,6 @@ async def chat_completions(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"LLM provider error: {e}",
         )
+    if settings.enable_output_guardrails:
+        response = _apply_output_guardrails(response)
     return response

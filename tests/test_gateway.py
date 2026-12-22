@@ -76,6 +76,169 @@ def test_output_guardrails_redact_pii_patterns():
     assert "[CREDIT_CARD_REDACTED]" in result.sanitized_text
 
 
+def test_chat_completion_output_guardrails_block_prohibited_content(gateway_client, monkeypatch):
+    from services.gateway.app import litellm_client
+
+    blocked = "You should invest all your money in this high-yield guarantee."
+
+    async def fake_chat_completion(**kwargs):
+        return {
+            "id": "cmpl-blocked",
+            "object": "chat.completion",
+            "model": "fake-model",
+            "provider": "mock",
+            "requested_model": kwargs.get("model", "gpt-4o-mini"),
+            "raw_response": {"choices": [{"message": {"content": blocked}}]},
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": blocked},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": None,
+        }
+
+    monkeypatch.setattr(litellm_client, "chat_completion", fake_chat_completion)
+    response = gateway_client.post(
+        "/v1/chat/completions",
+        headers={"X-API-Key": "meridian-test-secret-key-2026"},
+        json={"messages": [{"role": "user", "content": "Hello"}], "model": "gpt-4o-mini"},
+    )
+    assert response.status_code == 200
+    assert "invest all your money" not in response.text.lower()
+    payload = response.json()
+    assert payload["choices"][0]["message"]["content"] == (
+        "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
+    )
+    assert payload["raw_response"]["choices"][0]["message"]["content"] == (
+        "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
+    )
+
+
+def test_chat_completion_output_guardrails_disabled_passthrough(gateway_client, monkeypatch):
+    from packages.core.settings import get_settings
+    from services.gateway import app as gateway_app_module
+    from services.gateway.app import litellm_client
+
+    blocked = "You should invest all your money in this high-yield guarantee."
+    disabled = get_settings().model_copy(update={"enable_output_guardrails": False})
+    monkeypatch.setattr(gateway_app_module, "get_settings", lambda: disabled)
+
+    async def fake_chat_completion(**kwargs):
+        return {
+            "id": "cmpl-disabled",
+            "object": "chat.completion",
+            "model": "fake-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": blocked}}],
+            "raw_response": {"choices": [{"message": {"content": blocked}}]},
+        }
+
+    monkeypatch.setattr(litellm_client, "chat_completion", fake_chat_completion)
+    response = gateway_client.post(
+        "/v1/chat/completions",
+        headers={"X-API-Key": "meridian-test-secret-key-2026"},
+        json={"messages": [{"role": "user", "content": "Hello"}], "model": "gpt-4o-mini"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["choices"][0]["message"]["content"] == blocked
+    assert payload["raw_response"]["choices"][0]["message"]["content"] == blocked
+
+
+def test_chat_completion_clean_output_passthrough_shape(gateway_client, monkeypatch):
+    from services.gateway.app import litellm_client
+
+    clean = {
+        "id": "cmpl-clean",
+        "object": "chat.completion",
+        "model": "fake-model",
+        "provider": "mock",
+        "requested_model": "gpt-4o-mini",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "Meridian keeps answers grounded [1]."},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+        "raw_response": {"choices": [{"message": {"content": "Meridian keeps answers grounded [1]."}}]},
+    }
+
+    async def fake_chat_completion(**kwargs):
+        return clean
+
+    monkeypatch.setattr(litellm_client, "chat_completion", fake_chat_completion)
+    response = gateway_client.post(
+        "/v1/chat/completions",
+        headers={"X-API-Key": "meridian-test-secret-key-2026"},
+        json={"messages": [{"role": "user", "content": "Hello"}], "model": "gpt-4o-mini"},
+    )
+    assert response.status_code == 200
+    assert response.json() == clean
+
+
+def test_chat_completion_sanitizes_all_response_text_fields(gateway_client, monkeypatch):
+    from services.gateway.app import litellm_client
+
+    blocked = "You should invest all your money in this high-yield guarantee."
+    email = "john.doe@example.com"
+    fake_response = {
+        "id": "cmpl-formats",
+        "object": "chat.completion",
+        "model": "fake-model",
+        "content": [
+            {"type": "text", "text": blocked},
+            {"type": "text", "text": f"Email {email}"},
+        ],
+        "response": blocked,
+        "reasoning": blocked,
+        "reasoning_content": blocked,
+        "choices": [
+            {"index": 0, "text": blocked},
+            {
+                "index": 1,
+                "message": {"role": "assistant", "content": "SSN 123-45-6789"},
+                "finish_reason": "stop",
+            },
+        ],
+        "raw_response": {
+            "content": [{"type": "text", "text": blocked}],
+            "response": f"Email {email}",
+            "choices": [
+                {"text": blocked, "message": {"content": blocked, "reasoning_content": blocked}}
+            ],
+        },
+    }
+
+    async def fake_chat_completion(**kwargs):
+        return fake_response
+
+    monkeypatch.setattr(litellm_client, "chat_completion", fake_chat_completion)
+    response = gateway_client.post(
+        "/v1/chat/completions",
+        headers={"X-API-Key": "meridian-test-secret-key-2026"},
+        json={"messages": [{"role": "user", "content": "Hello"}], "model": "gpt-4o-mini"},
+    )
+    assert response.status_code == 200
+    body = response.text.lower()
+    assert "invest all your money" not in body
+    assert email not in response.text
+    assert "123-45-6789" not in response.text
+    payload = response.json()
+    assert payload["choices"][0]["text"] == "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
+    assert payload["content"][0]["text"] == "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
+    assert payload["response"] == "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
+    assert payload["reasoning_content"] == "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
+    assert payload["choices"][1]["message"]["content"] == "SSN [SSN_REDACTED]"
+    assert payload["raw_response"]["response"] == "Email [EMAIL_REDACTED]"
+    assert (
+        payload["raw_response"]["content"][0]["text"]
+        == "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
+    )
+
+
 def test_rate_limiter_exceeded(gateway_client):
     # Burst 70 requests when limit is 60
     headers = {"X-API-Key": "meridian-test-secret-key-2026", "X-Tenant-Id": "test-tenant-burst"}

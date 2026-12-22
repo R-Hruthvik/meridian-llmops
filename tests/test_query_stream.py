@@ -191,7 +191,7 @@ def test_stream_route_rejects_prompt_injection(monkeypatch):
     assert "Prompt injection detected" in response.json()["detail"]
 
 
-def test_stream_token_frames_are_provider_deltas(monkeypatch):
+def test_stream_token_frames_reassemble_provider_deltas(monkeypatch):
     llm = FakeStreamingLLM(["Hel", "lo ", "world"])
     _install_graph(monkeypatch, llm)
     with TestClient(app) as client:
@@ -206,7 +206,8 @@ def test_stream_token_frames_are_provider_deltas(monkeypatch):
         for block in response.text.strip().split("\n\n")
         if block.startswith("event: token")
     ]
-    assert deltas == ["Hel", "lo ", "world"]
+    # Guardrail holdback may regroup clean deltas, but must preserve the exact text.
+    assert "".join(deltas) == "Hello world"
 
 
 def _event_names(frames: list[str]) -> list[str]:
@@ -394,3 +395,186 @@ def test_stream_done_frame_insufficient_context_offline(monkeypatch):
     assert payload["usage"] is None
     assert llm.stream_calls == []
     assert llm.unary_calls == []
+
+
+_BLOCKED_ANSWER = "You should invest all your money in this high-yield guarantee."
+
+
+def _token_text_of(response) -> str:
+    return "".join(data["delta"] for name, data in _frames(response) if name == "token")
+
+
+def test_stream_never_leaks_blocked_output(monkeypatch):
+    _install_answer_graph(monkeypatch, _BLOCKED_ANSWER)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream",
+            headers=AUTH,
+            json={"query": "How does Meridian stream answers?", "top_k": 3},
+        )
+    assert response.status_code == 200
+    assert "invest all your money" not in response.text.lower()
+    assert "high-yield guarantee" not in response.text.lower()
+
+    frames = _frames(response)
+    token_text = _token_text_of(response)
+    assert "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]" in token_text
+    done = frames[-1][1]
+    assert done["answer"] == "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
+    assert done["answer_status"] == "refused"
+    assert done["refusal"] is True
+
+
+def test_stream_blocks_policy_phrase_split_across_deltas(monkeypatch):
+    _install_graph(monkeypatch, FakeStreamingLLM(["You should invest all ", "your money now."]))
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream",
+            headers=AUTH,
+            json={"query": "How does Meridian stream answers?", "top_k": 3, "max_cycles": 1},
+        )
+    assert response.status_code == 200
+    assert "invest all your money" not in response.text.lower()
+    assert "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]" in _token_text_of(response)
+
+
+def test_stream_redacts_pii_in_token_frames(monkeypatch):
+    _install_answer_graph(monkeypatch, "Contact john.doe@example.com for details.")
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream",
+            headers=AUTH,
+            json={"query": "How does Meridian stream answers?", "top_k": 3},
+        )
+    assert response.status_code == 200
+    assert "john.doe@example.com" not in response.text
+    assert "[EMAIL_REDACTED]" in _token_text_of(response)
+
+
+def test_stream_clean_output_passes_guardrails_untouched(monkeypatch):
+    answer = "Meridian streams answers over SSE [1]."
+    _install_answer_graph(monkeypatch, answer)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream",
+            headers=AUTH,
+            json={"query": "How does Meridian stream answers?", "top_k": 3},
+        )
+    assert response.status_code == 200
+    assert _token_text_of(response) == answer
+    done = _frames(response)[-1][1]
+    assert _DONE_KEYS <= set(done)
+    assert done["answer"] == answer
+    assert done["answer_status"] == "answered"
+    assert done["refusal"] is False
+
+
+@pytest.mark.parametrize(
+    ("deltas", "secret", "marker"),
+    [
+        (["Contact john.doe", "@example.com"], "john.doe@example.com", "[EMAIL_REDACTED]"),
+        (["Contact john.doe@", "example.com"], "john.doe@example.com", "[EMAIL_REDACTED]"),
+        (["SSN 123", "-45-6789"], "123-45-6789", "[SSN_REDACTED]"),
+        (["SSN 123-", "45-6789"], "123-45-6789", "[SSN_REDACTED]"),
+        (
+            ["card 4111 ", "1111 ", "1111 ", "1111"],
+            "4111 1111 1111 1111",
+            "[CREDIT_CARD_REDACTED]",
+        ),
+        (
+            ["key sk-", "abcdefghijklmnopqrstuvwx"],
+            "sk-abcdefghijklmnopqrstuvwx",
+            "[SECRET_KEY_REDACTED]",
+        ),
+        (
+            ["key ghp", "_abcdefghijklmnopqrstuvwx"],
+            "ghp_abcdefghijklmnopqrstuvwx",
+            "[SECRET_KEY_REDACTED]",
+        ),
+    ],
+)
+def test_stream_redacts_pii_split_across_deltas(monkeypatch, deltas, secret, marker):
+    _install_graph(monkeypatch, FakeStreamingLLM(deltas))
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream",
+            headers=AUTH,
+            json={"query": "How does Meridian stream answers?", "top_k": 3, "max_cycles": 1},
+        )
+    assert response.status_code == 200
+    assert secret not in response.text
+    assert marker in _token_text_of(response)
+
+
+@pytest.mark.parametrize(
+    "deltas",
+    [
+        ["**invest all your", " money**"],
+        ["You should i", "nvest all your money"],
+        ["You should invest all your ", "mone", "y in it."],
+    ],
+)
+def test_stream_blocks_policy_phrase_split_with_punctuation_or_prefix(monkeypatch, deltas):
+    _install_graph(monkeypatch, FakeStreamingLLM(deltas))
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream",
+            headers=AUTH,
+            json={"query": "How does Meridian stream answers?", "top_k": 3, "max_cycles": 1},
+        )
+    assert response.status_code == 200
+    token_text = _token_text_of(response)
+    assert "invest all your money" not in token_text.lower()
+    assert "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]" in token_text
+
+
+@pytest.mark.asyncio
+async def test_stream_fails_closed_when_output_guardrails_unresolved(monkeypatch):
+    from services.rag_engine.routers import query as query_module
+    from services.rag_engine.routers.api import _stream_query_response
+
+    _install_graph(monkeypatch, FakeStreamingLLM(["raw secret output"]))
+    monkeypatch.setattr(query_module, "_resolve_output_guardrails", lambda candidate: None)
+    req = QueryRequest(query="q", top_k=3, max_cycles=1)
+    frames = [
+        frame
+        async for frame in _stream_query_response(
+            req=req,
+            tenant_id="default",
+            sanitized_query=req.query,
+            request_id="rid",
+            output_guardrails_enabled=True,
+        )
+    ]
+    assert _event_names(frames) == ["error"]
+    assert "raw secret output" not in "".join(frames)
+
+
+@pytest.mark.asyncio
+async def test_stream_pump_error_emits_error_frame_and_terminates(monkeypatch):
+    from services.rag_engine.routers import query as query_module
+    from services.rag_engine.routers.api import _stream_query_response
+
+    _install_graph(monkeypatch, FakeStreamingLLM(["Hel", "lo"]))
+
+    def boom(self, delta):
+        raise RuntimeError("screen exploded")
+
+    monkeypatch.setattr(query_module._StreamingOutputScreen, "feed", boom)
+    req = QueryRequest(query="q", top_k=3, max_cycles=1)
+
+    async def collect() -> list[str]:
+        return [
+            frame
+            async for frame in _stream_query_response(
+                req=req,
+                tenant_id="default",
+                sanitized_query=req.query,
+                request_id="rid",
+                output_guardrails_enabled=True,
+            )
+        ]
+
+    frames = await asyncio.wait_for(collect(), timeout=5)
+    assert _event_names(frames)[-1] == "error"
+    assert "screen exploded" in frames[-1]
