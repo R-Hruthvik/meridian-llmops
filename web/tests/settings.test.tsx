@@ -489,6 +489,32 @@ describe('SettingsView', () => {
     expect(field('OpenAI API key').value).toBe('');
   });
 
+  it('saves a non-active provider payload without selecting it as active', async () => {
+    mount(<SettingsView />);
+    await waitFor(() => document.body.textContent?.includes('openai') === true, 'settings loaded');
+
+    const grid = document.querySelector('[aria-label="Provider selector"]');
+    const anthropicCard = Array.from(grid?.querySelectorAll('button') ?? []).find((button) =>
+      button.textContent?.includes('Anthropic'),
+    );
+    await click(anthropicCard);
+    await flush(2);
+
+    await typeInto(field('Anthropic API key'), 'sk-ant-rotated');
+    await typeInto(field('Anthropic model'), 'claude-new');
+    await click(findButton('Save changes'));
+    await waitFor(
+      () => document.body.textContent?.includes('Saved Anthropic settings') === true,
+      'save confirmation',
+    );
+
+    expect(JSON.parse(String(harness.find('/v1/settings/llm', 'POST')?.init?.body))).toEqual({
+      provider: 'anthropic',
+      api_key: 'sk-ant-rotated',
+      model: 'claude-new',
+    });
+  });
+
   it('sends a changed base URL without the untouched credential', async () => {
     mount(<SettingsView />);
     await waitFor(() => document.body.textContent?.includes('openai') === true, 'settings loaded');
