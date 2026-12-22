@@ -11,7 +11,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, StateGraph
 
-from packages.core.errors import ProviderError
+from packages.core.errors import ProviderConfigError, ProviderError
 from packages.core.models import Entity, SearchResult
 from packages.core.settings import get_settings
 from services.gateway.client import LiteLLMClient
@@ -509,6 +509,19 @@ def build_rag_agent_graph(
                         status="unchecked", scope="unchecked"
                     ),
                 }
+        except ProviderConfigError as error:
+            # Keep the request answerable but surface why generation was skipped.
+            logger.error("LLM generation unavailable via %s: %s", provider, error.message)
+            return {
+                "draft_answer": insufficient_answer,
+                "answer_status": "insufficient_context",
+                "verification_result": VerificationResult(status="unchecked", scope="unchecked"),
+                "is_refusal": False,
+                "generation_error": f"Generation unavailable via {provider}: {error.message}",
+                "serving_provider": None,
+                "serving_model": None,
+                "usage": None,
+            }
         except ProviderError as error:
             if (
                 "empty completion"
@@ -551,6 +564,7 @@ def build_rag_agent_graph(
             "serving_provider": response.get("provider", provider),
             "serving_model": served_model,
             "usage": usage,
+            "generation_error": None,
             "timings_ms": timings,
         }
 

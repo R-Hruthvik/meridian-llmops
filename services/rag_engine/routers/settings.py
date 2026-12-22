@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from packages.core.errors import ProviderError
 from packages.core.models import UpdateLLMSettingsRequest
-from services.gateway.client import LiteLLMClient
+from services.gateway.client import MOCK_MODEL, LiteLLMClient
 from services.gateway.safe_http import (
     PinnedAsyncHTTPTransport as _PinnedAsyncHTTPTransport,
 )
@@ -59,6 +59,7 @@ _SUPPORTED_PROVIDERS = {
     "custom",
     "openai_compatible",
     "litellm",
+    "mock",
 }
 
 
@@ -364,7 +365,7 @@ async def test_and_fetch_models(
     org_id = req.organization_id or ""
     proj_id = req.project_id or ""
 
-    if not api_key and provider not in ["ollama"]:
+    if not api_key and provider not in ["ollama", "mock"]:
         return {
             "status": "error",
             "success": False,
@@ -382,7 +383,11 @@ async def test_and_fetch_models(
             trust_env=False,
             transport=transport,
         ) as client:
-            if provider == "openai":
+            if provider == "mock":
+                models = [MOCK_MODEL]
+                status_msg = "Mock provider is always available offline; no network call needed."
+                is_success = True
+            elif provider == "openai":
                 url = (
                     base_url.rstrip("/") if base_url else "https://api.openai.com/v1"
                 ) + "/models"

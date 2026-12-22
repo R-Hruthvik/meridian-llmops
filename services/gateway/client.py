@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -18,6 +19,35 @@ from services.gateway.safe_http import (
 )
 
 logger = logging.getLogger("meridian.gateway.client")
+
+MOCK_PROVIDER = "mock"
+MOCK_MODEL = "deterministic-mock-v1"
+# Source headers are rendered as "[n] (chunk_id: ..., file: ...)" lines in the user message.
+_MOCK_SOURCE_PATTERN = re.compile(r"^\[(\d+)\] \((?:chunk_id: [^,\n]*, )?file: ", re.MULTILINE)
+_MOCK_NO_SOURCES_ANSWER = "Deterministic mock answer."
+
+
+def _mock_answer(messages: list[dict[str, str]]) -> str:
+    """Build a deterministic answer that cites the prompt's numbered sources in order."""
+    text = "\n".join(
+        str(message.get("content", ""))
+        for message in messages
+        if message.get("role") == "user"
+    )
+    numbers: list[str] = []
+    for match in _MOCK_SOURCE_PATTERN.finditer(text):
+        if match.group(1) not in numbers:
+            numbers.append(match.group(1))
+    if not numbers:
+        return _MOCK_NO_SOURCES_ANSWER
+    markers = "".join(f"[{number}]" for number in numbers)
+    return f"Deterministic mock answer grounded in the provided sources {markers}."
+
+
+def _mock_chunks(answer: str) -> list[str]:
+    """Split the mock answer into a few deterministic streaming deltas."""
+    size = 24
+    return [answer[index : index + size] for index in range(0, len(answer), size)]
 
 
 class LiteLLMClient:
@@ -243,6 +273,31 @@ class LiteLLMClient:
         api_key: str | None = None,
         base_url: str | None = None,
     ) -> dict[str, Any]:
+        if (provider or "").lower() == MOCK_PROVIDER:
+            content = _mock_answer(messages)
+            self._record_served(MOCK_PROVIDER, MOCK_MODEL, model, True)
+            self.last_response = {
+                "provider": MOCK_PROVIDER,
+                "requested_model": model,
+                "model": MOCK_MODEL,
+                "raw": None,
+            }
+            return {
+                "id": "cmpl-mock",
+                "object": "chat.completion",
+                "model": MOCK_MODEL,
+                "provider": MOCK_PROVIDER,
+                "requested_model": model,
+                "raw_response": {"choices": [{"message": {"content": content}}]},
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": content},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": None,
+            }
         endpoint, headers, payload, target_key, target_provider = self._build_request(
             messages, model, temperature, max_tokens, provider, api_key, base_url
         )
@@ -441,6 +496,18 @@ class LiteLLMClient:
         base_url: str | None = None,
     ) -> AsyncIterator[str]:
         """Yield assistant text deltas from a provider's streaming completion."""
+        if (provider or "").lower() == MOCK_PROVIDER:
+            answer = _mock_answer(messages)
+            self._record_served(MOCK_PROVIDER, MOCK_MODEL, model, True)
+            self.last_response = {
+                "provider": MOCK_PROVIDER,
+                "requested_model": model,
+                "model": MOCK_MODEL,
+                "raw": None,
+            }
+            for piece in _mock_chunks(answer):
+                yield piece
+            return
         endpoint, headers, payload, target_key, target_provider = self._build_request(
             messages, model, temperature, max_tokens, provider, api_key, base_url, stream=True
         )

@@ -494,11 +494,14 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
         "groq": "llama-3.3-70b-versatile",
         "ollama": "llama3:latest",
         "custom": "",
+        "mock": "deterministic-mock-v1",
     }
     model = configured_model or provider_models.get(provider) or default_models[provider]
-    api_key = getattr(_settings, f"{provider}_api_key") or settings.get(f"{provider}_api_key")
+    api_key = getattr(_settings, f"{provider}_api_key", None) or settings.get(
+        f"{provider}_api_key"
+    )
     base_url = (
-        getattr(_settings, f"{provider}_base_url")
+        getattr(_settings, f"{provider}_base_url", None)
         or settings.get(f"{provider}_base_url")
         or PROVIDERS[provider]["base_url_default"]
     )
