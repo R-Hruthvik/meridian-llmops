@@ -8,6 +8,7 @@ taking effect.
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -188,6 +189,97 @@ def _resolve_output_guardrails(candidate: Any) -> Any:
     return guardrails
 
 
+_CARD_TAIL_WINDOW = 64
+_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+_TRAILING_TOKEN_RE = re.compile(r"\S+$")
+_CARD_TAIL_RE = re.compile(r"\d[\d\s-]*$")
+_POLICY_WORDS: list[list[str]] | None = None
+
+
+def _policy_words() -> list[list[str]]:
+    """Prohibited phrases as plain word lists, derived from the output-rail patterns."""
+    global _POLICY_WORDS
+    if _POLICY_WORDS is None:
+        from services.gateway.guardrails.output_rails import PROHIBITED_PHRASES
+
+        _POLICY_WORDS = [
+            re.sub(r"\(\?i\)|\\s\+", " ", pattern).strip().lower().split()
+            for pattern in PROHIBITED_PHRASES
+        ]
+    return _POLICY_WORDS
+
+
+def _stream_holdback(text: str) -> int:
+    """Length of the tail of ``text`` that may still complete a policy or PII match.
+
+    Holds the trailing non-whitespace token (and any trailing digit/separator run,
+    since card numbers may use spaces) until a boundary arrives, plus any word
+    suffix that is still a prefix of a prohibited phrase. This makes split tokens,
+    split PII, and split phrases safe without relying on token-specific partial regexes.
+    """
+    hold = 0
+    if text and not text[-1].isspace():
+        token_match = _TRAILING_TOKEN_RE.search(text)
+        if token_match:
+            hold = max(hold, len(text) - token_match.start())
+    card_tail = text[-_CARD_TAIL_WINDOW:]
+    card_match = _CARD_TAIL_RE.search(card_tail)
+    if card_match:
+        card_start = len(text) - len(card_tail) + card_match.start()
+        hold = max(hold, len(text) - card_start)
+
+    words = [(match.group().lower(), match.start()) for match in _WORD_RE.finditer(text)]
+    if words:
+        for phrase in _policy_words():
+            for matched in range(1, min(len(phrase), len(words)) + 1):
+                start_index = len(words) - matched
+                if any(
+                    words[start_index + offset][0] != phrase[offset]
+                    for offset in range(matched - 1)
+                ):
+                    continue
+                if not phrase[matched - 1].startswith(words[-1][0]):
+                    continue
+                hold = max(hold, len(text) - words[start_index][1])
+    return hold
+
+
+class _StreamingOutputScreen:
+    """Screens streamed deltas with a bounded carry so split matches cannot leak."""
+
+    def __init__(self, guardrails: Any):
+        self._guardrails = guardrails
+        self._carry = ""
+        self._blocked = False
+
+    def feed(self, delta: str) -> list[str]:
+        if self._blocked:
+            return []
+        combined = self._carry + delta
+        result = self._guardrails.evaluate(combined)
+        if not result.allowed:
+            self._blocked = True
+            self._carry = ""
+            return [result.sanitized_text]
+        hold = _stream_holdback(combined)
+        if hold >= len(combined):
+            self._carry = combined
+            return []
+        emit = combined[: len(combined) - hold] if hold else combined
+        self._carry = combined[len(combined) - hold :] if hold else ""
+        if not emit:
+            return []
+        sanitized = self._guardrails.evaluate(emit).sanitized_text
+        return [sanitized] if sanitized else []
+
+    def flush(self) -> list[str]:
+        if self._blocked or not self._carry:
+            return []
+        pending, self._carry = self._carry, ""
+        sanitized = self._guardrails.evaluate(pending).sanitized_text
+        return [sanitized] if sanitized else []
+
+
 def _finalize_query_result(
     final_state: dict[str, Any],
     output_guardrails_enabled: bool = True,
@@ -219,7 +311,22 @@ def _finalize_query_result(
     verification = VerificationSummary.model_validate(
         verification_result.model_dump() if verification_result is not None else {}
     )
+    if output_guardrails_enabled and guardrails is not None:
+        verification = _sanitize_verification(verification, guardrails)
     return _FinalizedQueryResult(final_answer, verification, final_state)
+
+
+def _sanitize_verification(
+    verification: VerificationSummary, guardrails: Any
+) -> VerificationSummary:
+    """Mask echoed answer text in the verification summary with the same output rails."""
+    for field in ("uncited_claims", "unsupported_claims", "contradictions", "numeric_mismatches"):
+        values = getattr(verification, field)
+        if values:
+            setattr(verification, field, [guardrails.evaluate(v).sanitized_text for v in values])
+    if verification.details:
+        verification.details = guardrails.evaluate(verification.details).sanitized_text
+    return verification
 
 
 def _build_query_response(
@@ -415,13 +522,29 @@ async def _stream_query_response(
     retrieval_ready = asyncio.Event()
     outcome: dict[str, Any] = {"final_state": {}, "error": None}
 
+    screen: _StreamingOutputScreen | None = None
+    if output_guardrails_enabled:
+        guardrails = _resolve_output_guardrails(None)
+        if guardrails is None:
+            yield _sse_event("error", {"message": "Output guardrails unavailable"})
+            return
+        screen = _StreamingOutputScreen(guardrails)
+
     async def pump_tokens() -> None:
-        await retrieval_ready.wait()
-        while True:
-            delta = await token_sink.get()
-            if delta is None:
-                return
-            await events.put(_sse_event("token", {"delta": delta}))
+        try:
+            await retrieval_ready.wait()
+            while True:
+                delta = await token_sink.get()
+                if delta is None:
+                    if screen is not None:
+                        for piece in screen.flush():
+                            await events.put(_sse_event("token", {"delta": piece}))
+                    return
+                pieces = screen.feed(delta) if screen is not None else [delta]
+                for piece in pieces:
+                    await events.put(_sse_event("token", {"delta": piece}))
+        except Exception as exc:  # noqa: BLE001 - surfaced to the client as an error frame
+            outcome["error"] = outcome["error"] or exc
 
     async def run_graph() -> None:
         final_state: dict[str, Any] = {}
@@ -482,14 +605,17 @@ async def _stream_query_response(
                             )
                         )
         except Exception as exc:  # noqa: BLE001 - surfaced to the client as an error frame
-            outcome["error"] = exc
+            outcome["error"] = outcome["error"] or exc
         finally:
             # Always unblock the pump and flush its remaining frames, even on failure.
             retrieval_ready.set()
             token_sink.put_nowait(None)
         outcome["final_state"] = final_state
-        await pump_task
-        await events.put(None)
+        try:
+            await pump_task
+        finally:
+            # Always wake the event loop reader so a pump failure cannot hang the stream.
+            events.put_nowait(None)
 
     pump_task = asyncio.create_task(pump_tokens())
     graph_task = asyncio.create_task(run_graph())
