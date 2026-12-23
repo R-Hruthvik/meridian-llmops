@@ -42,28 +42,29 @@ export const TWEEN_FAST: Transition = { duration: 0.16, ease: [0.22, 1, 0.36, 1]
 /* Content variants                                                           */
 /* -------------------------------------------------------------------------- */
 
-/** Generic entrances: content rises and de-blurs out of the canvas. */
+/** Generic entrances: content fades and rises into place.
+ *  Transform/opacity only (R-24) — a `filter: blur()` here left whole views
+ *  washed out and unreadable while they mounted. */
 export const FADE_UP: Variants = {
-  initial: { opacity: 0, y: 12, filter: 'blur(6px)' },
+  initial: { opacity: 0, y: 8 },
   animate: {
     opacity: 1,
     y: 0,
-    filter: 'blur(0px)',
-    transition: { ...SPRING_GENTLE, opacity: { duration: 0.24, ease: 'easeOut' } },
+    transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
   },
   exit: {
     opacity: 0,
-    y: -8,
-    filter: 'blur(4px)',
-    transition: { duration: 0.18, ease: [0.4, 0, 1, 1] },
+    transition: { duration: 0.12, ease: [0.4, 0, 1, 1] },
   },
 };
 
-/** Right-hand slide-over drawers (evidence panels, review sheets). */
+/** Right-hand slide-over drawers (evidence panels, review sheets).
+ *  The panel itself appears instantly: a drawer captured mid-slide is clipped
+ *  off-screen, so it never translates. Only the exit is a short fade. */
 export const DRAWER_SLIDE: Variants = {
-  initial: { x: '100%', opacity: 0.4 },
-  animate: { x: 0, opacity: 1, transition: { ...SPRING_GENTLE } },
-  exit: { x: '100%', opacity: 0.4, transition: { duration: 0.24, ease: [0.4, 0, 1, 1] } },
+  initial: { opacity: 1 },
+  animate: { opacity: 1 },
+  exit: { opacity: 0, transition: { duration: 0.08, ease: 'easeIn' } },
 };
 
 /** Backdrop scrim that pairs with DRAWER_SLIDE / dialogs. */
@@ -95,16 +96,15 @@ export const STAGGER_CONTAINER: Variants = {
   },
 };
 
-/** Child of a STAGGER_CONTAINER. */
+/** Child of a STAGGER_CONTAINER. Opacity/transform only, no blur filter. */
 export const STAGGER_ITEM: Variants = {
-  initial: { opacity: 0, y: 10, filter: 'blur(4px)' },
+  initial: { opacity: 0, y: 8 },
   animate: {
     opacity: 1,
     y: 0,
-    filter: 'blur(0px)',
     transition: { ...SPRING_GENTLE },
   },
-  exit: { opacity: 0, y: -6, transition: { duration: 0.12 } },
+  exit: { opacity: 0, transition: { duration: 0.12 } },
 };
 
 /* -------------------------------------------------------------------------- */

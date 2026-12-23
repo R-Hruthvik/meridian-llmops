@@ -57,7 +57,7 @@ export interface AskMessage {
 
 export type PipelineStageId = 'guardrail' | 'retrieval' | 'rerank' | 'generation' | 'verification';
 
-export type PipelineStageStatus = 'pending' | 'active' | 'complete' | 'failed';
+export type PipelineStageStatus = 'pending' | 'active' | 'complete' | 'failed' | 'aborted';
 
 export interface PipelineStage {
   id: PipelineStageId;

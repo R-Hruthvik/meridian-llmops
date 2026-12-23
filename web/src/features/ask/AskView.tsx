@@ -820,7 +820,6 @@ interface AssistantTurnProps {
   message: AskMessage;
   onCitation: (messageId: string, citation: number) => void;
   onOpenLens: (messageId: string, tab: EvidenceTab) => void;
-  onAbort: () => void;
 }
 
 /** Ask's pill names what was actually checked; the lens keeps the full scope. */
@@ -831,7 +830,7 @@ export function verificationPillLabel(verification: VerificationSummary | null):
   return `${label} · format/numeric`;
 }
 
-function AssistantTurn({ message, onCitation, onOpenLens, onAbort }: AssistantTurnProps) {
+function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) {
   const response: QueryResponse | null = message.response;
   const sources: SearchResult[] =
     message.sources.length > 0 ? message.sources : (response?.source_chunks ?? []);
@@ -854,7 +853,6 @@ function AssistantTurn({ message, onCitation, onOpenLens, onAbort }: AssistantTu
         elapsedMs={latency}
         cycles={response?.cycle_count ?? null}
         degradedReason={message.degradedReason}
-        onAbort={onAbort}
         className="self-start"
       />
 
@@ -999,7 +997,7 @@ export function AskView() {
   const endRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const hasThread = messages.length > 0;
-  const [composerHeight, setComposerHeight] = useState(0);
+  const [measuredClearance, setMeasuredClearance] = useState(0);
 
   const assistantMessages = useMemo(
     () => messages.filter((message) => message.role === 'assistant'),
@@ -1014,7 +1012,12 @@ export function AskView() {
   useEffect(() => {
     const node = composerRef.current;
     if (!node) return undefined;
-    const measure = () => setComposerHeight(node.offsetHeight);
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      // Reserve from the composer's top edge to the viewport bottom (plus a
+      // gap), so a bottom-offset or height change can never overlap the thread.
+      setMeasuredClearance(rect.height > 0 ? Math.max(0, window.innerHeight - rect.top) + 16 : 0);
+    };
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(measure);
@@ -1022,8 +1025,8 @@ export function AskView() {
     return () => observer.disconnect();
   }, [hasThread]);
 
-  /* Composer bottom offset (6.25rem) plus a gap under it. */
-  const composerClearance = composerHeight + 124;
+  /* Floor covers the floating offset before the first measurement frame. */
+  const composerClearance = Math.max(measuredClearance, 208);
 
   const lensMessage = useMemo(() => {
     if (!lens.messageId) return lastAssistant;
@@ -1148,7 +1151,6 @@ export function AskView() {
                   message={message}
                   onCitation={handleCitation}
                   onOpenLens={(messageId, tab) => openLens(messageId, tab)}
-                  onAbort={abort}
                 />
               ),
             )}
@@ -1187,6 +1189,7 @@ export function AskView() {
         query={lensQuestion}
         highlightedChunkId={highlightedChunkId}
         flaggedChunkIds={flaggedChunkIds}
+        answerText={lensMessage?.content ?? ''}
         sampleText={lensMessage?.content ?? ''}
       />
     </div>

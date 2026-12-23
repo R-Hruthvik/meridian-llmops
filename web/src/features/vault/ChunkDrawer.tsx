@@ -395,7 +395,7 @@ export function ChunkDrawer({
                   {documentId ?? '—'}
                   {state.status === 'ready' ? (
                     <span className="rounded-pill border border-hairline bg-subtle px-1.5 py-[1px] text-[9.5px] text-ink-muted">
-                      {state.total.toLocaleString()} chunks
+                      {state.total.toLocaleString()} {state.total === 1 ? 'chunk' : 'chunks'}
                     </span>
                   ) : null}
                 </p>

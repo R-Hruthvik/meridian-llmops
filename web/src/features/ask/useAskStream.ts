@@ -67,7 +67,7 @@ export function activateStage(stages: PipelineStage[], id: PipelineStageId): Pip
   const target = stages.findIndex((stage) => stage.id === id);
   if (target === -1) return stages;
   return stages.map((stage, index) => {
-    if (stage.status === 'failed') return stage;
+    if (stage.status === 'failed' || stage.status === 'aborted') return stage;
     if (index < target) return stage.status === 'complete' ? stage : { ...stage, status: 'complete' };
     if (index === target) return stage.status === 'complete' ? stage : { ...stage, status: 'active' };
     return stage;
@@ -86,7 +86,7 @@ export function completeStage(
   const activated = activateStage(stages, id);
   return activated.map((stage, index) => {
     if (index === target) {
-      if (stage.status === 'failed') return stage;
+      if (stage.status === 'failed' || stage.status === 'aborted') return stage;
       return {
         ...stage,
         status: 'complete',
@@ -103,7 +103,9 @@ export function completeStage(
 
 /** Close out every stage (used on the terminal frame). */
 export function completePipeline(stages: PipelineStage[]): PipelineStage[] {
-  return stages.map((stage) => (stage.status === 'failed' ? stage : { ...stage, status: 'complete' }));
+  return stages.map((stage) =>
+    stage.status === 'failed' || stage.status === 'aborted' ? stage : { ...stage, status: 'complete' },
+  );
 }
 
 /** Mark `id` failed without advancing the pipeline. */
@@ -324,13 +326,40 @@ export function useAskStream(): UseAskStreamResult {
         });
       };
 
+      const markAborted = () => {
+        flush();
+        patch(assistantId, (message) => {
+          // The terminal frame may already have completed the turn before the
+          // abort landed; never relabel a finished answer as aborted.
+          if (message.status !== 'streaming') return message;
+          return {
+            ...message,
+            status: 'aborted',
+            completedAt: Date.now(),
+            elapsedMs: Date.now() - (message.startedAt ?? startedAt),
+            pipeline: message.pipeline.map((stage) =>
+              stage.status === 'active' ? { ...stage, status: 'aborted' } : stage,
+            ),
+          };
+        });
+      };
+
       const handleEvent = (event: string, data: unknown) => {
         const name = event.toLowerCase();
         const payload = isRecord(data) ? data : {};
         const hint = asString(payload.name ?? payload.stage ?? payload.step).toLowerCase();
 
         if (TOKEN_EVENTS.has(name)) {
-          setStages((stages) => activateStage(stages, 'generation'));
+          setStages((stages) =>
+            activateStage(
+              stages.map((stage) =>
+                stage.id === 'generation' && stage.status === 'complete'
+                  ? { ...stage, status: 'active' }
+                  : stage,
+              ),
+              'generation',
+            ),
+          );
           pushToken(extractToken(data));
           return;
         }
@@ -462,13 +491,7 @@ export function useAskStream(): UseAskStreamResult {
         });
 
         if (controller.signal.aborted) {
-          flush();
-          patch(assistantId, (message) => ({
-            ...message,
-            status: 'aborted',
-            completedAt: Date.now(),
-            elapsedMs: Date.now() - (message.startedAt ?? startedAt),
-          }));
+          markAborted();
           return;
         }
 
@@ -511,7 +534,7 @@ export function useAskStream(): UseAskStreamResult {
           finish('complete');
         } catch (error) {
           if (controller.signal.aborted) {
-            patch(assistantId, (message) => ({ ...message, status: 'aborted', completedAt: Date.now() }));
+            markAborted();
             return;
           }
           const rawMessage =
