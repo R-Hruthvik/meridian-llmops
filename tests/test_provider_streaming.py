@@ -100,6 +100,41 @@ async def test_stream_handles_anthropic_content_block_deltas():
 
 
 @pytest.mark.asyncio
+async def test_stream_does_not_forward_reasoning_as_answer_content():
+    body = _sse(
+        {"model": "upstream-model", "choices": [{"delta": {"reasoning_content": "think "}}]},
+        {"model": "upstream-model", "choices": [{"delta": {"reasoning": "harder"}}]},
+        {
+            "model": "upstream-model",
+            "choices": [
+                {"delta": {"reasoning_details": [{"type": "reasoning.text", "text": "hidden"}]}}
+            ],
+        },
+        {"model": "upstream-model", "choices": [{"delta": {"content": None, "reasoning": "x"}}]},
+        {"model": "upstream-model", "choices": [{"delta": {"content": "Hel"}}]},
+        {"model": "upstream-model", "choices": [{"delta": {"content": "lo"}}]},
+    )
+    client = LiteLLMClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, text=body))
+    )
+    try:
+        deltas = [
+            delta
+            async for delta in client.chat_completion_stream(
+                [{"role": "user", "content": "hi"}],
+                provider="custom",
+                model="m",
+                api_key="k",
+                base_url="https://llm.example/v1",
+            )
+        ]
+    finally:
+        await client.close()
+    assert "".join(deltas) == "Hello"
+    assert "think" not in "".join(deltas)
+
+
+@pytest.mark.asyncio
 async def test_stream_malformed_chunk_is_a_typed_provider_error():
     transport = httpx.MockTransport(
         lambda request: httpx.Response(
