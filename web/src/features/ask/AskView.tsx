@@ -823,6 +823,14 @@ interface AssistantTurnProps {
   onAbort: () => void;
 }
 
+/** Ask's pill names what was actually checked; the lens keeps the full scope. */
+export function verificationPillLabel(verification: VerificationSummary | null): string {
+  const label = verificationLabel(verification);
+  if (!verification || verification.scope === 'unchecked') return label;
+  if (verification.scope === 'llm_judgment') return `${label} · source support, not fact-check`;
+  return `${label} · format/numeric`;
+}
+
 function AssistantTurn({ message, onCitation, onOpenLens, onAbort }: AssistantTurnProps) {
   const response: QueryResponse | null = message.response;
   const sources: SearchResult[] =
@@ -855,7 +863,7 @@ function AssistantTurn({ message, onCitation, onOpenLens, onAbort }: AssistantTu
           <StatusBadge
             tone={verificationTone(verification)}
             size="sm"
-            label={verificationLabel(verification)}
+            label={verificationPillLabel(verification)}
           />
           {message.refusal ? <StatusBadge tone="warn" size="sm" label="refusal" /> : null}
           {message.status === 'aborted' ? (

@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider } from '../src/core/auth';
-import { AskView, renderAnswerMarkdown } from '../src/features/ask/AskView';
+import { AskView, renderAnswerMarkdown, verificationPillLabel } from '../src/features/ask/AskView';
 import EvidenceLens from '../src/features/ask/EvidenceLens';
 import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
@@ -108,6 +108,7 @@ interface ControlledStream {
   response: Response;
   send: (event: string, data: unknown) => void;
   close: () => void;
+  fail: (reason?: unknown) => void;
 }
 
 function controlledStream(): ControlledStream {
@@ -123,6 +124,7 @@ function controlledStream(): ControlledStream {
     response: new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
     send: (event, data) => controller?.enqueue(encoder.encode(sseFrame(event, data))),
     close: () => controller?.close(),
+    fail: (reason) => controller?.error(reason),
   };
 }
 
@@ -413,6 +415,76 @@ describe('useAskStream', () => {
     expect(assistant?.content).toBe('Partial ');
     expect(latest?.isStreaming).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a token-then-close stream as truncated instead of complete', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('retrieval_complete', { detail: 'hybrid · 18', results: [CHUNK] });
+      stream.send('token', { text: 'Partial answer ' });
+      await tick(20);
+      stream.close();
+      await tick(120);
+    });
+
+    const assistant = latest?.messages[1];
+    expect(latest?.isStreaming).toBe(false);
+    expect(assistant?.status).toBe('error');
+    expect(assistant?.content).toBe('Partial answer ');
+    expect(assistant?.error).toBeTruthy();
+    expect(assistant?.pipeline.find((stage) => stage.id === 'generation')?.status).toBe('failed');
+  });
+
+  it('surfaces the stream failure when the transport errors after a token', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('token', { text: 'Partial answer ' });
+      await tick(20);
+      stream.fail(new Error('socket hang up'));
+      await tick(120);
+    });
+
+    const assistant = latest?.messages[1];
+    expect(latest?.isStreaming).toBe(false);
+    expect(assistant?.status).toBe('error');
+    expect(assistant?.content).toBe('Partial answer ');
+    expect(assistant?.error).toBe('Stream interrupted: socket hang up');
+    expect(assistant?.pipeline.find((stage) => stage.id === 'generation')?.status).toBe('failed');
+  });
+
+  it('marks the turn failed when a terminal frame carries no envelope', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+
+    act(() => {
+      latest?.submit('window?', DEFAULT_ASK_CONTROLS);
+    });
+
+    await act(async () => {
+      stream.send('token', { text: 'Partial answer ' });
+      await tick(20);
+      stream.send('done', { unrelated: true });
+      stream.close();
+      await tick(120);
+    });
+
+    const assistant = latest?.messages[1];
+    expect(assistant?.status).toBe('error');
+    expect(assistant?.content).toBe('Partial answer ');
+    expect(assistant?.error).toBe('Terminal frame carried no answer envelope.');
+    expect(assistant?.pipeline.find((stage) => stage.id === 'generation')?.status).toBe('failed');
   });
 
   it('handles retrieval_complete chunk metadata without creating or wiping sources', async () => {
@@ -737,6 +809,7 @@ describe('AskView integration', () => {
     expect(chip?.textContent).toBe('1');
     expect(document.body.textContent).toContain('Thirty days');
     expect(document.body.textContent).toContain('Evidence · 1');
+    expect(document.body.textContent).toContain('citations ok · format/numeric');
 
     // Clicking the inline citation opens the Evidence Lens on the Cited tab.
     await act(async () => {
@@ -802,6 +875,17 @@ describe('renderAnswerMarkdown', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('component rendering', () => {
+  it('scopes the verification pill to what was actually checked', () => {
+    expect(verificationPillLabel(normalizeVerification(ENVELOPE.verification))).toBe(
+      'citations ok · format/numeric',
+    );
+    expect(
+      verificationPillLabel(
+        normalizeVerification({ ...ENVELOPE.verification, scope: 'llm_judgment' }),
+      ),
+    ).toBe('citations ok · source support, not fact-check');
+  });
+
   it('renders the hero launchpad', () => {
     const markup = renderToStaticMarkup(
       <AuthProvider>
