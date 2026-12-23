@@ -26,22 +26,48 @@ def index_text(chunk: Chunk) -> str:
     return f"{header}\n{chunk.text}" if header else chunk.text
 
 
+def _tenant_of(chunk: Chunk) -> str:
+    return str((chunk.metadata or {}).get("tenant_id", "default"))
+
+
 class BM25Index:
-    """BM25 sparse index over document chunks for high-recall keyword search."""
+    """BM25 sparse index over document chunks for high-recall keyword search.
+
+    Chunks are partitioned by tenant. A tenant-scoped mutation tokenizes and
+    rebuilds only that tenant's ``BM25Okapi`` statistics; other tenants keep
+    their existing index and postings objects untouched. ``tenant_version``
+    exposes a per-tenant build counter so callers and tests can prove a
+    tenant was not rebuilt.
+
+    The unscoped (``tenant_id=None``) statistics cover the whole corpus for
+    backwards compatibility. That global index is built eagerly on a full
+    rebuild and lazily after a tenant-scoped mutation, never on the
+    tenant-scoped search path used by hybrid retrieval.
+    """
 
     def __init__(self, chunks: list[Chunk] | None = None):
-        self.chunks = chunks or []
+        self.chunks: list[Chunk] = list(chunks or [])
         self.chunk_map: dict[str, Chunk] = {c.id: c for c in self.chunks}
         self._corpus: list[list[str]] = []
         self._doc_lengths: list[int] = []
         self._df: dict[str, int] = defaultdict(int)
         self._avgdl: float = 0.0
         self._postings: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self.bm25: BM25Okapi | None = None
+        self._global_dirty = True
+        self._flat_tenants: list[str] = []
+        self._tenant_chunks: dict[str, list[Chunk]] = {}
+        self._tenant_corpus: dict[str, list[list[str]]] = {}
+        self._tenant_bm25: dict[str, BM25Okapi] = {}
+        self._tenant_postings: dict[
+            str, dict[str, tuple[np.ndarray, np.ndarray]]
+        ] = {}
+        self._tenant_versions: dict[str, int] = {}
+        # Legacy view: tenant -> (bm25, flat positions, postings).
         self._tenant_indexes: dict[
             str, tuple[BM25Okapi, list[int], dict[str, tuple[np.ndarray, np.ndarray]]]
         ] = {}
         self.corpus = self._corpus  # backward compat alias
-        self.bm25 = None
         if self.chunks:
             self._build_index()
 
@@ -49,18 +75,9 @@ class BM25Index:
         """Return the disk-record chunk for an id, or None if the corpus lacks it."""
         return self.chunk_map.get(chunk_id)
 
-    def _build_index(self) -> None:
-        """Build full index from current corpus state."""
-        self._corpus = [tokenize(index_text(c)) for c in self.chunks]
-        self._doc_lengths = [len(tokens) for tokens in self._corpus]
-        self._df.clear()
-        for tokens in self._corpus:
-            for token in set(tokens):
-                self._df[token] += 1
-        self._avgdl = sum(self._doc_lengths) / len(self._doc_lengths) if self._doc_lengths else 0.0
-        self.bm25 = BM25Okapi(self._corpus) if self._corpus else None
-        self._postings = self._build_postings(self.bm25) if self.bm25 else {}
-        self._build_tenant_indexes()
+    def tenant_version(self, tenant_id: str) -> int:
+        """Build counter for one tenant's index; 0 if the tenant was never built."""
+        return self._tenant_versions.get(str(tenant_id), 0)
 
     @staticmethod
     def _build_postings(index: BM25Okapi) -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -86,69 +103,221 @@ class BM25Index:
             postings[token] = (positions, weights)
         return postings
 
-    def _build_tenant_indexes(self) -> None:
-        """Build the tenant-local BM25 statistics used by filtered searches."""
-        tenant_positions: dict[str, list[int]] = defaultdict(list)
-        for position, chunk in enumerate(self.chunks):
-            tenant_positions[str(chunk.metadata.get("tenant_id", "default"))].append(position)
-        self._tenant_indexes = {}
-        for tenant, positions in tenant_positions.items():
-            index = BM25Okapi([self._corpus[position] for position in positions])
-            self._tenant_indexes[tenant] = (index, positions, self._build_postings(index))
+    def _build_tenant(self, tenant: str) -> None:
+        """Rebuild one tenant's BM25 statistics from its current chunk list."""
+        chunks = self._tenant_chunks.get(tenant) or []
+        self._tenant_versions[tenant] = self._tenant_versions.get(tenant, 0) + 1
+        if not chunks:
+            self._tenant_chunks.pop(tenant, None)
+            self._tenant_corpus.pop(tenant, None)
+            self._tenant_bm25.pop(tenant, None)
+            self._tenant_postings.pop(tenant, None)
+            self._tenant_indexes.pop(tenant, None)
+            return
+        corpus = [tokenize(index_text(chunk)) for chunk in chunks]
+        self._tenant_corpus[tenant] = corpus
+        index = BM25Okapi(corpus)
+        postings = self._build_postings(index)
+        self._tenant_bm25[tenant] = index
+        self._tenant_postings[tenant] = postings
+        entry = self._tenant_indexes.get(tenant)
+        positions = entry[1] if entry is not None else []
+        self._tenant_indexes[tenant] = (index, positions, postings)
 
-    def add_chunks(self, new_chunks: list[Chunk]) -> None:
-        """Incrementally add chunks without full rebuild."""
-        start_idx = len(self.chunks)
-        self.chunks.extend(new_chunks)
-        self.chunk_map.update({c.id: c for c in new_chunks})
+    def _sync_flat_views(self) -> None:
+        """Refresh flat corpus/positions from per-tenant tokens without re-tokenizing.
 
-        for chunk in new_chunks:
-            tokens = tokenize(index_text(chunk))
-            self._corpus.append(tokens)
-            self._doc_lengths.append(len(tokens))
+        ``self.chunks`` and ``self._flat_tenants`` stay parallel; each flat
+        chunk consumes the next token list of its tenant, so the legacy
+        flat positions in ``_tenant_indexes`` keep matching ``self.chunks``.
+        """
+        cursors: dict[str, int] = {}
+        corpus: list[list[str]] = []
+        positions_by_tenant: dict[str, list[int]] = {}
+        for position, (chunk, tenant) in enumerate(zip(self.chunks, self._flat_tenants)):
+            cursor = cursors.get(tenant, 0)
+            cursors[tenant] = cursor + 1
+            tenant_corpus = self._tenant_corpus.get(tenant, [])
+            corpus.append(
+                tenant_corpus[cursor]
+                if cursor < len(tenant_corpus)
+                else tokenize(index_text(chunk))
+            )
+            positions_by_tenant.setdefault(tenant, []).append(position)
+        self._corpus = corpus
+        self.corpus = corpus
+        for tenant, positions in positions_by_tenant.items():
+            entry = self._tenant_indexes.get(tenant)
+            if entry is not None:
+                entry[1][:] = positions
+        self._global_dirty = True
+        self.bm25 = None
+        self._postings = {}
 
-        for tokens in self._corpus[start_idx:]:
+    def _finish_mutation(self) -> None:
+        self.chunk_map = {chunk.id: chunk for chunk in self.chunks}
+        self._sync_flat_views()
+
+    def _ensure_global_index(self) -> None:
+        """Build the unscoped corpus statistics on first use after a mutation."""
+        if not self._global_dirty:
+            return
+        if not self.chunks:
+            self._corpus = []
+            self.corpus = self._corpus
+            self._doc_lengths = []
+            self._df.clear()
+            self._avgdl = 0.0
+            self.bm25 = None
+            self._postings = {}
+            self._global_dirty = False
+            return
+        self._doc_lengths = [len(tokens) for tokens in self._corpus]
+        self._df.clear()
+        for tokens in self._corpus:
             for token in set(tokens):
                 self._df[token] += 1
-
-        total_length = sum(self._doc_lengths)
-        self._avgdl = total_length / len(self._doc_lengths) if self._doc_lengths else 0.0
+        self._avgdl = (
+            sum(self._doc_lengths) / len(self._doc_lengths) if self._doc_lengths else 0.0
+        )
         self.bm25 = BM25Okapi(self._corpus) if self._corpus else None
         self._postings = self._build_postings(self.bm25) if self.bm25 else {}
-        self._build_tenant_indexes()
+        self._global_dirty = False
+
+    def _replace_all(self, chunks: list[Chunk]) -> None:
+        """Replace the whole corpus, partitioned by each chunk's tenant.
+
+        This is the startup/legacy path: every tenant is rebuilt and the
+        unscoped index is built eagerly, matching the previous behaviour.
+        """
+        self.chunks = list(chunks)
+        self._flat_tenants = [_tenant_of(chunk) for chunk in self.chunks]
+        self._tenant_chunks = {}
+        for chunk, tenant in zip(self.chunks, self._flat_tenants):
+            self._tenant_chunks.setdefault(tenant, []).append(chunk)
+        self._tenant_corpus = {}
+        self._tenant_bm25 = {}
+        self._tenant_postings = {}
+        self._tenant_indexes = {}
+        for tenant in list(self._tenant_chunks):
+            self._build_tenant(tenant)
+        self.chunk_map = {chunk.id: chunk for chunk in self.chunks}
+        self._sync_flat_views()
+        self._ensure_global_index()
+
+    def _build_index(self) -> None:
+        """Build full index from current corpus state."""
+        self._replace_all(list(self.chunks))
+
+    def update_chunks(
+        self, chunks: list[Chunk], tenant_id: str | None = None
+    ) -> None:
+        """Replace chunk corpus, optionally scoped to one tenant.
+
+        With ``tenant_id=None`` the whole corpus is replaced and partitioned
+        by chunk metadata (legacy startup behaviour). With a tenant, only
+        that tenant's partition is replaced by ``chunks`` (the caller's
+        complete corpus for the tenant, e.g. ``get_all_chunks(tenant_id)``);
+        every other tenant's index object and version stay untouched.
+        """
+        if tenant_id is None:
+            self._replace_all(list(chunks or []))
+            return
+        tenant = str(tenant_id)
+        new_chunks = list(chunks or [])
+        if not new_chunks and tenant not in self._tenant_chunks:
+            return
+        flat: list[Chunk] = []
+        flat_tenants: list[str] = []
+        spliced = False
+        for chunk, flat_tenant in zip(self.chunks, self._flat_tenants):
+            if flat_tenant == tenant:
+                if not spliced:
+                    flat.extend(new_chunks)
+                    flat_tenants.extend([tenant] * len(new_chunks))
+                    spliced = True
+                continue
+            flat.append(chunk)
+            flat_tenants.append(flat_tenant)
+        if not spliced and new_chunks:
+            flat.extend(new_chunks)
+            flat_tenants.extend([tenant] * len(new_chunks))
+        self.chunks = flat
+        self._flat_tenants = flat_tenants
+        self._tenant_chunks[tenant] = new_chunks
+        self._build_tenant(tenant)
+        self._finish_mutation()
+
+    def add_chunks(self, new_chunks: list[Chunk]) -> None:
+        """Add chunks, rebuilding only the tenants they belong to."""
+        if not new_chunks:
+            return
+        affected: list[str] = []
+        for chunk in new_chunks:
+            tenant = _tenant_of(chunk)
+            if tenant not in affected:
+                affected.append(tenant)
+            self._tenant_chunks.setdefault(tenant, []).append(chunk)
+            self.chunks.append(chunk)
+            self._flat_tenants.append(tenant)
+        for tenant in affected:
+            self._build_tenant(tenant)
+        self._finish_mutation()
 
     def rebuild(self) -> None:
         """Rebuild the index from the current chunk list after corpus changes."""
-        self.chunk_map = {c.id: c for c in self.chunks}
         self._build_index()
 
     def remove_chunks(self, chunk_ids: list[str]) -> None:
-        """Evict chunks by id so deleted documents stop matching lexical queries."""
+        """Evict chunks by id, rebuilding only tenants that contained them."""
         removed = set(chunk_ids)
         if not removed:
             return
-        self.chunks = [chunk for chunk in self.chunks if chunk.id not in removed]
-        self.rebuild()
+        affected = [
+            tenant
+            for tenant, tenant_chunks in self._tenant_chunks.items()
+            if any(chunk.id in removed for chunk in tenant_chunks)
+        ]
+        if not affected:
+            return
+        pairs = [
+            (chunk, tenant)
+            for chunk, tenant in zip(self.chunks, self._flat_tenants)
+            if chunk.id not in removed
+        ]
+        self.chunks = [chunk for chunk, _ in pairs]
+        self._flat_tenants = [tenant for _, tenant in pairs]
+        for tenant in affected:
+            self._tenant_chunks[tenant] = [
+                chunk
+                for chunk in self._tenant_chunks.get(tenant, [])
+                if chunk.id not in removed
+            ]
+            self._build_tenant(tenant)
+        self._finish_mutation()
 
     def search(
         self, query: str, top_k: int = 5, tenant_id: str | None = None
     ) -> list[SearchResult]:
-        if not self.bm25 or not self.chunks:
-            return []
-
         query_tokens = tokenize(query)
         if not query_tokens:
             return []
 
         if tenant_id is None:
-            positions = list(range(len(self._corpus)))
+            self._ensure_global_index()
+            if not self.bm25 or not self.chunks:
+                return []
             index = self.bm25
             postings = self._postings
+            indexed_chunks = self.chunks
         else:
-            tenant_index = self._tenant_indexes.get(tenant_id)
+            tenant = str(tenant_id)
+            tenant_index = self._tenant_bm25.get(tenant)
             if tenant_index is None:
                 return []
-            index, positions, postings = tenant_index
+            index = tenant_index
+            postings = self._tenant_postings.get(tenant, {})
+            indexed_chunks = self._tenant_chunks.get(tenant, [])
 
         doc_scores = np.zeros(len(index.doc_len), dtype=np.float64)
         for token in query_tokens:
@@ -165,7 +334,7 @@ class BM25Index:
             candidate_positions = candidate_positions[doc_scores[candidate_positions] >= threshold]
         scored_indices = sorted(
             (
-                (positions[position], float(doc_scores[position]))
+                (int(position), float(doc_scores[position]))
                 for position in candidate_positions
             ),
             key=lambda item: (-item[1], item[0]),
@@ -173,7 +342,7 @@ class BM25Index:
 
         results: list[SearchResult] = []
         for idx, score in scored_indices:
-            chunk = self.chunks[idx]
+            chunk = indexed_chunks[idx]
             results.append(
                 SearchResult(
                     chunk_id=chunk.id,

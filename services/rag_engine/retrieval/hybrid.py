@@ -128,14 +128,25 @@ class HybridRetriever:
         self._session_chunks: dict[str, list[str]] = {}  # session_id -> list of chunk_ids seen
         self._session_lock = threading.Lock()
 
-    def update_chunks(self, chunks: list[Chunk]) -> None:
-        """Rebuild the lexical corpus from the caller's chunk records.
+    def update_chunks(
+        self, chunks: list[Chunk], tenant_id: str | None = None
+    ) -> None:
+        """Refresh the lexical corpus from the caller's chunk records.
 
-        Ingestion keeps disk records authoritative, so a full rebuild is the
-        correct and simple behavior for a hundreds-of-docs corpus.
+        With ``tenant_id=None`` this is the legacy full-corpus rebuild used
+        at startup/ops reindex: the corpus is replaced and partitioned by
+        each chunk's tenant metadata. With a tenant, ``chunks`` replaces
+        only that tenant's partition (the caller's complete corpus for the
+        tenant) and every other tenant's BM25 index stays untouched, so a
+        single-tenant upload never rebuilds other tenants.
         """
         with self._bm25_lock:
-            self.bm25_index = BM25Index(chunks)
+            index = self.bm25_index
+            update = getattr(index, "update_chunks", None)
+            if callable(update):
+                update(chunks, tenant_id=tenant_id)
+            else:  # foreign index object without tenant support: legacy replace
+                self.bm25_index = BM25Index(chunks)
 
     def record_session_chunks(self, session_id: str, chunk_ids: list[str]) -> None:
         """Record chunks seen in a session for grouping bias."""
