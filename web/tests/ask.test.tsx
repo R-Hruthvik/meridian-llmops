@@ -212,6 +212,15 @@ describe('wire normalizers', () => {
     expect(normalizeSearchResults(null)).toEqual([]);
   });
 
+  it('preserves score and retrieval method from retrieve-like chunks', () => {
+    const [chunk] = normalizeSearchResults({
+      chunks: [{ ...CHUNK, scores: { final: 0.91 } }],
+    });
+    expect(chunk?.score).toBe(0.91);
+    expect(chunk?.retrieval_method).toBe('hybrid');
+    expect(chunk?.scores.final).toBe(0.91);
+  });
+
   it('degrades unknown verification payloads to unchecked', () => {
     expect(normalizeVerification(undefined).status).toBe('unchecked');
     expect(normalizeVerification({ status: 'nonsense' }).status).toBe('unchecked');
@@ -853,6 +862,8 @@ describe('component rendering', () => {
     expect(dialog?.textContent).toContain('Evidence Lens');
     expect(dialog?.textContent).toContain('Retrieval Lab');
     expect(dialog?.textContent).toContain('Provider shall remediate');
+    expect(dialog?.textContent).toContain('0.910');
+    expect(dialog?.textContent).toContain('hybrid');
     expect(dialog?.textContent).toContain('citations ok');
 
     act(() => hostRoot.unmount());
