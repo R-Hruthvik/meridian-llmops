@@ -11,8 +11,18 @@ from pathlib import Path
 os.environ["API_KEY_SECRET"] = "meridian-test-secret-key-2026"
 os.environ["ADMIN_API_KEY"] = "meridian-test-admin-key-2026"
 os.environ["LITELLM_MASTER_KEY"] = "sk-test-litellm-key"
-# Kept ambient on purpose: integration tests connect to a live Neo4j.
-os.environ.setdefault("NEO4J_PASSWORD", "test-neo4j-password")
+# Same values CI effectively gets (no .env in CI, so Settings defaults apply);
+# a developer .env must not redirect the test DB engine or rerank/verify paths.
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./verified_rag.db"
+os.environ["RERANKER"] = "none"
+os.environ["RERANK_MODEL"] = "Xenova/ms-marco-MiniLM-L-6-v2"
+os.environ["VERIFY_MODE"] = "citations"
+# Live Neo4j integration is opt-in; only then keep the ambient password so it
+# can match the running container. Hermetic runs always get the CI value.
+if os.environ.get("MERIDIAN_RUN_NEO4J_INTEGRATION") == "1":
+    os.environ.setdefault("NEO4J_PASSWORD", "test-neo4j-password")
+else:
+    os.environ["NEO4J_PASSWORD"] = "test-neo4j-password"
 os.environ["APP_ENV"] = "testing"
 os.environ["ALLOW_PRIVATE_PROVIDER_URLS"] = "false"
 os.environ["API_KEY"] = ""

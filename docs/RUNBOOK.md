@@ -112,6 +112,40 @@ uv run python scripts/reindex.py
 
 Do not use `--yes` without confirming the target collection and having a recoverable copy of the document storage. After rebuilding, check `/health/ready` and `/v1/index/status` again. `/v1/reindex` is the admin API equivalent and also replaces the active index.
 
+## Qdrant backends: server vs embedded `qdrant_local`
+
+The backend is explicit via `VECTOR_BACKEND` (`qdrant` or `qdrant_local`, default `qdrant`); there is no automatic fallback between them (`packages/core/settings.py`; `docs/adr/0017-explicit-qdrant-backends.md`). Client construction follows the same split in the app (`services/rag_engine/routers/api.py`, `_build_services`) and in the scripts (`scripts/reindex.py`, `scripts/ingest_folder.py`). Switching `VECTOR_BACKEND` does not copy data between stores; rebuild into the target backend from the disk chunks (see the reindex sequence below).
+
+**Server (`VECTOR_BACKEND=qdrant`)**
+
+- A separate Qdrant process reached at `QDRANT_HOST`:`QDRANT_PORT` (defaults `localhost:6333`; `.env.example`). The supported local start is `docker compose up -d qdrant` (see "Qdrant errors or inconsistent index" above).
+- Payload indexes are real: `ensure_collection` (`services/ingestion/vector_store.py`) creates keyword payload indexes on `document_id`, `tenant_id`, and `filename` with `wait=True`, and the collection reports cosine vectors of the configured dimension. The ops status endpoint reports `payload_indexes: true` in this mode (`services/rag_engine/routers/ops.py`, `_storage_layout`).
+- Use server mode when more than one process must share one index, or when payload indexes must exist in the store itself.
+
+**Embedded (`VECTOR_BACKEND=qdrant_local`)**
+
+- An in-process client over the `QDRANT_LOCAL_PATH` directory (default `storage/qdrant`), or `:memory:` when the path is exactly `:memory:`. No server or network endpoint is involved. The test suite forces this mode (`tests/conftest.py` sets `VECTOR_BACKEND=qdrant_local` and `QDRANT_LOCAL_PATH=:memory:`).
+- Payload indexes are ignored: `ensure_collection` logs "Embedded Qdrant (qdrant_local) ignores payload indexes; filters still work but scan every point", and the ops status endpoint reports `payload_indexes: false`. Tenant/document filters are still applied (`tests/test_qdrant_store.py`); the difference is scan cost, not results.
+- The embedded store path is single-process: the pinned client (`qdrant-client==1.11.3` in `pyproject.toml`) takes an exclusive, non-blocking lock on `<path>/.lock` and fails a second opener with "already accessed by another instance of Qdrant client. If you require concurrent access, use Qdrant server instead." Run one API process per path, and stop the app before opening the same path from a script.
+- Use embedded mode for single-process local development and tests.
+
+Server-only behaviour is covered by `tests/test_qdrant_server_parity.py`, which runs against a real server when `QDRANT_URL` is set (dedicated `qdrant-parity` CI job) and skips otherwise.
+
+### Changing embedding model or vector dimension
+
+The persisted manifest gates readiness: `check_consistency` (`services/ingestion/manifest.py`) fails on model, dimension, chunker, parser, or normalizer mismatch against `index_manifest.json`, and queries are blocked while it fails. `scripts/reindex.py` also refuses to run when the embedder does not match the configured `EMBEDDING_MODEL`/`QDRANT_VECTOR_DIM`.
+
+Collection recreation is gated by `MERIDIAN_QDRANT_ALLOW_RECREATE` (`services/ingestion/vector_store.py`, `RECREATE_ENV`): when `ensure_collection` finds an existing collection whose vectors are not unnamed cosine vectors of the configured dimension, it raises `IndexMismatchError` and refuses to drop it ("Refusing to recreate a collection that may hold vectors. Set MERIDIAN_QDRANT_ALLOW_RECREATE=1 only if dropping them is intended."). With the variable set to `1`, `true`, `yes`, or `on`, it logs a warning, deletes the collection, and recreates it empty. This gate only guards the app-side `ensure_collection` path; `scripts/reindex.py` without `--resume` deletes the collection itself after confirmation and never consults the variable. The gate permits dropping; it does not re-embed anything, and the manifest gate above still blocks queries until a rebuild writes a matching manifest.
+
+Safe migration sequence when changing model or dimension:
+
+1. Stop ingestion and API writes (`scripts/reindex.py` and `POST /v1/reindex` both require this).
+2. Back up `storage/` and the app database together (see "Backup and restore persistent state" below). The disk chunks are the rebuild source: reindex recomputes vectors from them (`docs/adr/0015-qdrant-vector-authority.md`), so a Qdrant-only copy cannot rebuild the catalog, review queue, or answer records.
+3. Set `EMBEDDING_MODEL` and `QDRANT_VECTOR_DIM` to the new pair in every environment that runs the app, so the embedder, the collection check, and the manifest agree.
+4. Rebuild with `uv run python scripts/reindex.py` (confirm the target collection before using `--yes`), or the admin `POST /v1/reindex`. A non-resume rebuild invalidates `index_manifest.json` before replacing vectors, re-embeds from the disk chunks in batches, verifies the final count against disk, and writes the new manifest. An interrupted rebuild can continue with `--resume` only while the checkpoint provenance (chunk fingerprint, model, dimension, chunker version, collection) is unchanged.
+5. Do not use `MERIDIAN_QDRANT_ALLOW_RECREATE=1` as a substitute for the rebuild. If an app startup must recreate an incompatible collection, set it only for that startup and unset it immediately afterwards, then complete steps 1-4 so vectors and the manifest are regenerated.
+6. Verify `/health/ready` and `/v1/index/status` (counts healed, manifest consistent) before resuming writes.
+
 ## Backup and restore persistent state
 
 Two paths hold state that cannot be rebuilt: `storage/` (the original disk chunks plus the FastEmbed cache and local Qdrant data when embedded mode is used) and the SQLite app database `verified_rag.db` (documents, chunks, review queue, answers). Qdrant can rebuild vectors from the disk chunks, but it cannot rebuild the disk chunks themselves, the catalog, the review queue, or answer records. Back both paths up together.

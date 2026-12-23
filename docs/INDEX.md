@@ -17,6 +17,7 @@ Organised 2026-10-06. 759 `.md` files existed in the repo at that point; **51 we
 | [`adr/`](adr/) | 25 architecture decision records. Each carries a `Status:` header — **check it before trusting the decision**, six have drifted from the code |
 | [`agents/`](agents/) | How skills read the repo, GitHub issue conventions, triage labels |
 | [`OPEN_WORK.md`](OPEN_WORK.md) | Remaining work extracted from the archived plans, tagged by verification status |
+| [`RUNBOOK.md`](RUNBOOK.md) | Operations runbook: health checks, Qdrant server vs embedded backends, recreate gate, backup/restore, reindex |
 | [`archive/`](archive/) | Finished, superseded, or corrected work. Kept for the record, not for reading |
 
 ## archive/2026-09-planning/ — the September plans (archived 2026-12-21)

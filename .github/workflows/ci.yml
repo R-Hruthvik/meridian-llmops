@@ -105,6 +105,39 @@ jobs:
           path: ${{ runner.temp }}/retrieval_report.json
           if-no-files-found: ignore
 
+  qdrant-parity:
+    name: Qdrant Server Parity
+    runs-on: ubuntu-latest
+    env:
+      QDRANT_URL: http://localhost:6333
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.11.3
+        ports:
+          - 6333:6333
+          - 6334:6334
+        options: >-
+          --health-cmd "bash -c '</dev/tcp/127.0.0.1/6333'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install locked development dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run Qdrant server parity tests
+        run: uv run --frozen pytest tests/test_qdrant_server_parity.py -v
+
   frontend:
     name: Frontend Tests & Secret-Free Build
     runs-on: ubuntu-latest
