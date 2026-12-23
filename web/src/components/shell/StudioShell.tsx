@@ -1016,7 +1016,6 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('root');
   const [paletteOpener, setPaletteOpener] = useState<HTMLElement | null>(null);
-  const [scrolled, setScrolled] = useState(false);
 
   const openPalette = useCallback((mode: PaletteMode = 'root', opener: HTMLElement | null = null) => {
     setPaletteOpener(opener);
@@ -1046,14 +1045,6 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paletteOpen, closePalette, openPalette]);
 
-  /* Hairline + blur once the viewport scrolls */
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 6);
-    onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-
   const activeLabel = NAV_ITEMS.find((item) => item.id === activeView)?.label ?? '';
 
   return (
@@ -1068,14 +1059,9 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
       </a>
 
       {/* ---------------- Top bar ---------------- */}
-      <header
-        className={cx(
-          'fixed inset-x-0 top-0 z-40 transition-[background-color,border-color,backdrop-filter] duration-300',
-          scrolled
-            ? 'border-b border-hairline bg-canvas/75 backdrop-blur-xl'
-            : 'border-b border-transparent bg-transparent',
-        )}
-      >
+      {/* Opaque at all times: a transparent top bar let the Ask pipeline
+          ribbon scroll visibly underneath it. */}
+      <header className="fixed inset-x-0 top-0 z-40 border-b border-hairline bg-canvas/85 backdrop-blur-xl">
         <div className="mx-auto flex h-14 w-full max-w-shell items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           {/* brand */}
           <div className="flex min-w-0 items-center gap-2.5">

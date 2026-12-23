@@ -612,7 +612,7 @@ function Composer({
           }}
           rows={1}
           aria-label="Ask Meridian a question"
-          placeholder={compact ? 'Ask a follow-up…' : 'Ask anything about your corpus…'}
+          placeholder={compact ? 'Ask another question…' : 'Ask anything about your corpus…'}
           className={cx(
             'min-h-[40px] w-full resize-none bg-transparent px-2 py-2 text-[14px] leading-relaxed text-ink outline-none placeholder:text-ink-faint',
             compact ? 'max-h-[116px]' : 'max-h-[188px]',
@@ -882,7 +882,9 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
                 {model ? (
                   <>
                     <span className="opacity-40">·</span>
-                    <span className="max-w-[10rem] truncate font-mono">{model}</span>
+                    <span className="max-w-[10rem] truncate font-mono" title={model}>
+                      {model}
+                    </span>
                   </>
                 ) : null}
               </>
