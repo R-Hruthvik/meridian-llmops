@@ -3,6 +3,10 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+# Standard RRF constant from the original Cormack et al. formulation; a larger
+# k flattens the influence of rank differences.
+DEFAULT_RRF_K = 60
+
 
 @dataclass(frozen=True)
 class FusedCandidate:
@@ -17,9 +21,11 @@ class FusedCandidate:
 def reciprocal_rank_fusion(
     dense: list[tuple[str, float]],
     sparse: list[tuple[str, float]],
-    k: int = 60,
+    k: int = DEFAULT_RRF_K,
 ) -> list[FusedCandidate]:
     """Combine two rankings with Score(d) = sum(1 / (k + rank_i(d))), ranks 1-based.
+
+    ``k`` defaults to :data:`DEFAULT_RRF_K` (60), the standard RRF constant.
 
     Per-stage ranks and raw scores are preserved so callers (and the retrieval
     debug endpoint) can see where each candidate came from.

@@ -2,12 +2,12 @@
 
 import pytest
 
-from packages.core.models import Chunk
+from packages.core.models import Chunk, SearchResult
 from services.rag_engine.observability.langfuse_client import LocalTracer
 from services.rag_engine.retrieval import bm25 as bm25_module
 from services.rag_engine.retrieval.bm25 import BM25Index
-from services.rag_engine.retrieval.fusion import reciprocal_rank_fusion
-from services.rag_engine.retrieval.hybrid import HybridRetriever
+from services.rag_engine.retrieval.fusion import DEFAULT_RRF_K, reciprocal_rank_fusion
+from services.rag_engine.retrieval.hybrid import FLAGGED_CHUNK_PENALTY, HybridRetriever
 from tests.fakes import FakeEmbedder, make_vector_store
 
 
@@ -326,3 +326,78 @@ def test_result_chunks_are_ranked(sample_chunks):
     assert [c.rank for c in result.chunks] == list(range(1, len(result.chunks) + 1))
     scores = [c.scores["final"] for c in result.chunks]
     assert scores == sorted(scores, reverse=True)
+
+
+class _RecordingReranker:
+    def __init__(self):
+        self.calls = 0
+
+    def rerank(self, query, chunks, top_k=5):
+        self.calls += 1
+        return [
+            SearchResult(
+                chunk_id=chunk.id,
+                document_id=chunk.document_id,
+                text=chunk.text,
+                score=1.0,
+            )
+            for chunk in chunks[:top_k]
+        ]
+
+
+def test_retrieval_params_report_effective_configuration(sample_chunks):
+    result = build_retriever(sample_chunks).retrieve("vector database", top_k=8)
+    assert result.params == {
+        "top_k": 8,
+        "pool": 32,
+        "rrf_k": DEFAULT_RRF_K,
+        "rerank": False,
+        "review_penalty": FLAGGED_CHUNK_PENALTY,
+        "expand_adjacent": False,
+        "adjacent_window": 0,
+    }
+
+
+def test_pool_size_floor_and_multiplier(sample_chunks):
+    retriever = build_retriever(sample_chunks)
+    assert retriever.pool_size(1) == 20
+    assert retriever.pool_size(5) == 20
+    assert retriever.pool_size(6) == 24
+    assert retriever.retrieve("Qdrant", top_k=5).params["pool"] == 20
+
+
+def test_adjacent_expansion_reports_window(sample_chunks):
+    result = build_retriever(sample_chunks).retrieve(
+        "Qdrant", top_k=2, expand_adjacent=True, adjacent_window=2
+    )
+    assert result.params["expand_adjacent"] is True
+    assert result.params["adjacent_window"] == 2
+
+
+def test_rerank_override_disables_reranking(sample_chunks):
+    embedder = FakeEmbedder()
+    vstore = make_vector_store(embedder)
+    vstore.upsert_chunks(sample_chunks, embedder.embed_passages([c.text for c in sample_chunks]))
+    reranker = _RecordingReranker()
+    retriever = HybridRetriever(
+        embedder=embedder,
+        vector_store=vstore,
+        bm25_index=BM25Index(sample_chunks),
+        reranker=reranker,
+    )
+
+    default = retriever.retrieve("Qdrant", top_k=3)
+    assert default.params["rerank"] is True
+    assert reranker.calls == 1
+
+    disabled = retriever.retrieve("Qdrant", top_k=3, rerank=False)
+    assert disabled.params["rerank"] is False
+    assert reranker.calls == 1
+    assert [chunk.scores["final"] for chunk in disabled.chunks] == [
+        chunk.scores["rrf"] for chunk in disabled.chunks
+    ]
+
+
+def test_rrf_default_k_is_the_standard_constant():
+    fused = reciprocal_rank_fusion([("c1", 0.9)], [])
+    assert fused[0].rrf == pytest.approx(1 / (DEFAULT_RRF_K + 1))

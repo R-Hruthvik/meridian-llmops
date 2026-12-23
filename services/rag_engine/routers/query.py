@@ -27,6 +27,7 @@ from packages.core.models import (
     SearchResult,
     ServingProvenance,
     VerificationSummary,
+    default_retrieval_top_k,
 )
 from services.rag_engine.deps import get_db, require_user
 from services.rag_engine.routers._state import (
@@ -76,12 +77,34 @@ async def check_guardrails_post(
 
 
 class RetrieveRequest(BaseModel):
-    """Retrieval-only payload: no LLM call, just ranked chunks."""
+    """Retrieval-only payload: no LLM call, just ranked chunks.
+
+    ``top_k`` defaults to the configured retrieval default; the remaining
+    overrides are optional and validated, and the response reports the
+    effective values that were actually used.
+    """
 
     query: str = Field(..., min_length=1, description="Search query")
-    top_k: int = Field(5, ge=1, le=20, description="Number of chunks to return")
+    top_k: int = Field(
+        default_factory=default_retrieval_top_k,
+        ge=1,
+        le=20,
+        description="Number of chunks to return",
+    )
     debug: bool = Field(False, description="Include per-stage score detail")
     session_id: str | None = Field(None, description="Session ID for conversation grouping")
+    expand: bool | None = Field(
+        None, description="Expand results with adjacent chunks (default: off)"
+    )
+    adjacent_window: int | None = Field(
+        None,
+        ge=1,
+        le=5,
+        description="Adjacent chunk window when expanding (default: 1)",
+    )
+    rerank: bool | None = Field(
+        None, description="Force reranking on or off; default follows the configured reranker"
+    )
 
 
 @router.post("/v1/retrieve")
@@ -95,11 +118,26 @@ async def retrieve_endpoint(
 
     The primary debugging tool: inspect which chunks would reach the LLM,
     with per-stage scores and stage timings, before involving generation.
+    The response's ``params`` block echoes the effective configuration used for
+    this request: top_k, pool, rrf_k, min_dense_score, rerank, review_penalty,
+    expand_adjacent and adjacent_window.
     """
     blocked = _index_gate(request)
     if blocked is not None:
         return blocked
+    if payload.adjacent_window is not None and not payload.expand:
+        raise HTTPException(
+            status_code=422,
+            detail="adjacent_window requires expand=true",
+        )
     flagged_chunk_ids = await _review_flags(db, tenant_id)
+    overrides: dict[str, Any] = {}
+    if payload.expand is not None:
+        overrides["expand_adjacent"] = payload.expand
+    if payload.adjacent_window is not None:
+        overrides["adjacent_window"] = payload.adjacent_window
+    if payload.rerank is not None:
+        overrides["rerank"] = payload.rerank
     result = retriever.retrieve(
         payload.query,
         top_k=payload.top_k,
@@ -107,12 +145,15 @@ async def retrieve_endpoint(
         debug=payload.debug,
         flagged_chunk_ids=flagged_chunk_ids,
         session_id=payload.session_id,
+        **overrides,
     )
+    params = {**result.params, "min_dense_score": _settings.min_dense_score}
     return {
         "query": result.query,
         "top_k": result.top_k,
         "chunks": [ranked.to_dict() for ranked in result.chunks],
         "timings_ms": result.timings_ms,
+        "params": params,
     }
 
 
