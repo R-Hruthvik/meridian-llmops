@@ -380,6 +380,97 @@ export function normalizeQueryResponse(input: unknown): NormalizedQueryResponse 
 }
 
 /* -------------------------------------------------------------------------- */
+/* Retrieval Lab                                                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Effective retrieval parameters echoed by `POST /v1/retrieve` after a run.
+ * `null` means the backend did not report that field.
+ */
+export interface RetrievalParams {
+  top_k: number | null;
+  pool: number | null;
+  rrf_k: number | null;
+  rerank: boolean | null;
+  review_penalty: number | null;
+  expand_adjacent: boolean | null;
+  adjacent_window: number | null;
+  /** Reported from settings; `/v1/retrieve` reports it but does not apply it. */
+  min_dense_score: number | null;
+}
+
+export const EMPTY_RETRIEVAL_PARAMS: RetrievalParams = {
+  top_k: null,
+  pool: null,
+  rrf_k: null,
+  rerank: null,
+  review_penalty: null,
+  expand_adjacent: null,
+  adjacent_window: null,
+  min_dense_score: null,
+};
+
+function asNullableBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+export function normalizeRetrievalParams(input: unknown): RetrievalParams {
+  if (!isRecord(input)) return EMPTY_RETRIEVAL_PARAMS;
+  return {
+    top_k: asNullableNumber(input.top_k),
+    pool: asNullableNumber(input.pool),
+    rrf_k: asNullableNumber(input.rrf_k),
+    rerank: asNullableBoolean(input.rerank),
+    review_penalty: asNullableNumber(input.review_penalty),
+    expand_adjacent: asNullableBoolean(input.expand_adjacent),
+    adjacent_window: asNullableNumber(input.adjacent_window),
+    min_dense_score: asNullableNumber(input.min_dense_score),
+  };
+}
+
+/** The overrides `/v1/retrieve` accepts on top of `query` and `top_k`. */
+export interface RetrievalOverrides {
+  top_k: number;
+  expand: boolean;
+  adjacent_window: number;
+  /** `null` leaves reranking to the backend's configured default. */
+  rerank: boolean | null;
+}
+
+export const DEFAULT_RETRIEVAL_OVERRIDES: RetrievalOverrides = {
+  top_k: 8,
+  expand: false,
+  adjacent_window: 1,
+  rerank: null,
+};
+
+export const RETRIEVAL_LIMITS = {
+  top_k: { min: 1, max: 20 },
+  adjacent_window: { min: 1, max: 5 },
+} as const;
+
+/**
+ * Request body for `POST /v1/retrieve`.
+ * `adjacent_window` is only valid together with `expand: true`.
+ */
+export function buildRetrievePayload(
+  query: string,
+  overrides: RetrievalOverrides,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    query: query.trim(),
+    top_k: overrides.top_k,
+    debug: true,
+  };
+  if (overrides.expand) {
+    payload.expand = true;
+    payload.adjacent_window = overrides.adjacent_window;
+  }
+  if (overrides.rerank !== null) payload.rerank = overrides.rerank;
+  return payload;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Guardrails                                                                 */
 /* -------------------------------------------------------------------------- */
 
