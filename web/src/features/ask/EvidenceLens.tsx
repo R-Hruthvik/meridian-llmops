@@ -33,10 +33,14 @@ import { DRAWER_SLIDE, SCRIM_FADE, SPRING_GENTLE, SPRING_SNAPPY } from '../../co
 import type { GuardrailResult, SearchResult, VerificationSummary } from '../../core/types';
 import {
   asNumber,
+  buildRetrievePayload,
+  DEFAULT_RETRIEVAL_OVERRIDES,
   isRecord,
   normalizeGuardrailResult,
   normalizeSearchResults,
+  RETRIEVAL_LIMITS,
   type EvidenceTab,
+  type RetrievalOverrides,
 } from './types';
 
 /* -------------------------------------------------------------------------- */
@@ -496,7 +500,7 @@ function extractTimings(raw: unknown): Record<string, number> {
 
 function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
   const [query, setQuery] = useState(defaultQuery);
-  const [topK, setTopK] = useState(8);
+  const [overrides, setOverrides] = useState<RetrievalOverrides>(DEFAULT_RETRIEVAL_OVERRIDES);
   const [state, setState] = useState<LabState>(EMPTY_LAB);
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -524,7 +528,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
     try {
       const raw = await apiFetch<unknown>('/v1/retrieve', {
         method: 'POST',
-        body: JSON.stringify({ query: trimmed, top_k: topK, debug: true }),
+        body: JSON.stringify(buildRetrievePayload(trimmed, overrides)),
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -548,7 +552,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
               : 'Retrieval failed',
       });
     }
-  }, [query, topK]);
+  }, [query, overrides]);
 
   const methodCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -585,15 +589,19 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
           </span>
           <input
             type="range"
-            min={1}
-            max={20}
+            min={RETRIEVAL_LIMITS.top_k.min}
+            max={RETRIEVAL_LIMITS.top_k.max}
             step={1}
-            value={topK}
+            value={overrides.top_k}
             aria-label="Chunks to retrieve"
-            onChange={(event) => setTopK(Number(event.target.value))}
+            onChange={(event) =>
+              setOverrides((current) => ({ ...current, top_k: Number(event.target.value) }))
+            }
             className="h-1 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-hairline [accent-color:var(--accent)]"
           />
-          <span className="tabular w-5 shrink-0 text-right text-[11px] font-semibold text-ink">{topK}</span>
+          <span className="tabular w-5 shrink-0 text-right text-[11px] font-semibold text-ink">
+            {overrides.top_k}
+          </span>
           <button
             type="button"
             onClick={() => void run()}
@@ -607,6 +615,63 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
             )}
             Retrieve
           </button>
+        </div>
+
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-2">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] font-medium text-ink-muted">
+            <input
+              type="checkbox"
+              checked={overrides.expand}
+              onChange={(event) =>
+                setOverrides((current) => ({ ...current, expand: event.target.checked }))
+              }
+              className="h-3 w-3 cursor-pointer accent-[var(--accent)]"
+            />
+            expand
+          </label>
+
+          <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-ink-faint">
+            adjacent_window
+          </span>
+          <input
+            type="range"
+            min={RETRIEVAL_LIMITS.adjacent_window.min}
+            max={RETRIEVAL_LIMITS.adjacent_window.max}
+            step={1}
+            value={overrides.adjacent_window}
+            disabled={!overrides.expand}
+            aria-label="Adjacent chunk window"
+            onChange={(event) =>
+              setOverrides((current) => ({
+                ...current,
+                adjacent_window: Number(event.target.value),
+              }))
+            }
+            className="h-1 w-20 cursor-pointer appearance-none rounded-full bg-hairline [accent-color:var(--accent)] disabled:cursor-not-allowed disabled:opacity-40"
+          />
+          <span className="tabular text-[11px] font-semibold text-ink">
+            {overrides.expand ? overrides.adjacent_window : 'off'}
+          </span>
+
+          <label className="ml-auto inline-flex items-center gap-1.5 text-[10.5px] font-medium text-ink-muted">
+            rerank
+            <select
+              value={overrides.rerank === null ? 'default' : overrides.rerank ? 'on' : 'off'}
+              onChange={(event) =>
+                setOverrides((current) => ({
+                  ...current,
+                  rerank:
+                    event.target.value === 'default' ? null : event.target.value === 'on',
+                }))
+              }
+              aria-label="Rerank override"
+              className="rounded-[5px] border border-hairline bg-elevated px-1 py-[2px] font-mono text-[10px] text-ink outline-none focus:border-accent/40"
+            >
+              <option value="default">default</option>
+              <option value="on">on</option>
+              <option value="off">off</option>
+            </select>
+          </label>
         </div>
       </div>
 
