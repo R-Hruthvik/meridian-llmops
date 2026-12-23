@@ -20,6 +20,11 @@ logger = logging.getLogger("meridian.ingestion.vector_store")
 # Stable across deployments: changing this value requires rebuilding the index.
 POINT_NAMESPACE = uuid.UUID("67adac87-77a1-5d8d-901c-b99471d49131")
 
+# Point ids are tenant-namespaced (tenant_v2); the pre-tenant scheme hashed the
+# chunk id alone, so one tenant's upsert could replace another tenant's point.
+POINT_ID_SCHEME = "tenant_v2"
+LEGACY_POINT_ID_SCHEME = "legacy"
+
 # Recreating a collection drops every stored vector, so it is opt-in only.
 RECREATE_ENV = "MERIDIAN_QDRANT_ALLOW_RECREATE"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -27,7 +32,12 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _PAYLOAD_IDENTITY = ("chunk_id", "document_id", "tenant_id", "filename")
 
 
-def point_id(chunk_id: str) -> str:
+def point_id(chunk_id: str, tenant_id: str = "default") -> str:
+    return str(uuid.uuid5(POINT_NAMESPACE, f"{tenant_id}:{chunk_id}"))
+
+
+def legacy_point_id(chunk_id: str) -> str:
+    """Pre-tenant point id; kept only so whole-document re-ingest can purge it."""
     return str(uuid.uuid5(POINT_NAMESPACE, chunk_id))
 
 
@@ -186,7 +196,9 @@ class QdrantChunkStore:
             for start in range(0, len(chunks), 64):
                 points = [
                     models.PointStruct(
-                        id=point_id(chunk.id), vector=vector.tolist(), payload=self._payload(chunk)
+                        id=point_id(chunk.id, str(chunk.metadata.get("tenant_id", "default"))),
+                        vector=vector.tolist(),
+                        payload=self._payload(chunk),
                     )
                     for chunk, vector in zip(
                         chunks[start : start + 64], matrix[start : start + 64], strict=True
@@ -199,7 +211,7 @@ class QdrantChunkStore:
             for (tenant, document), expected_chunks in expected.items():
                 if document_counts is None:
                     records = self._records(self._filter(tenant, document))
-                    expected_points = {point_id(chunk_id) for chunk_id in expected_chunks}
+                    expected_points = {point_id(chunk_id, tenant) for chunk_id in expected_chunks}
                     stale = [record.id for record in records if str(record.id) not in expected_points]
                     if stale:
                         result = self.client.delete(
@@ -226,7 +238,7 @@ class QdrantChunkStore:
                         )
                     records = self.client.retrieve(
                         self.collection_name,
-                        ids=[point_id(chunk_id) for chunk_id in expected_chunks],
+                        ids=[point_id(chunk_id, tenant) for chunk_id in expected_chunks],
                         with_payload=True,
                         with_vectors=False,
                     )
