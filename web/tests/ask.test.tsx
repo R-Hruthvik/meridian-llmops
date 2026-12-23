@@ -10,13 +10,20 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import App from '../src/App';
 import { AuthProvider } from '../src/core/auth';
 import { AskView, renderAnswerMarkdown, verificationPillLabel } from '../src/features/ask/AskView';
-import EvidenceLens, { citationIndices } from '../src/features/ask/EvidenceLens';
+import EvidenceLens, {
+  citationIndices,
+  rrfCeiling,
+  verificationLabel,
+} from '../src/features/ask/EvidenceLens';
 import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
   buildRetrievePayload,
   DEFAULT_ASK_CONTROLS,
+  formatMs,
+  pluralize,
   DEFAULT_RETRIEVAL_OVERRIDES,
   normalizeGuardrailResult,
   normalizeQueryResponse,
@@ -166,9 +173,55 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('fresh Ask mount', () => {
+  it('paints hero and composer on the first render, with no async gating', () => {
+    act(() => {
+      root.render(
+        <AuthProvider>
+          <App />
+        </AuthProvider>,
+      );
+    });
+
+    // No await/tick: the welcome must be in the document from the first commit.
+    const host = document.querySelector('[data-view="ask"]');
+    expect(host).not.toBeNull();
+    expect(host?.hasAttribute('hidden')).toBe(false);
+    expect(document.body.textContent).toContain('show their work');
+    const composer = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Ask Meridian a question"]',
+    );
+    expect(composer).not.toBeNull();
+    expect(composer?.placeholder).toBe('Ask anything about your corpus…');
+    expect(host?.contains(composer)).toBe(true);
+  });
+});
+
 /* -------------------------------------------------------------------------- */
 /* Pure helpers                                                               */
 /* -------------------------------------------------------------------------- */
+
+describe('formatting helpers', () => {
+  it('rounds millisecond timings to integers and pluralizes counts', () => {
+    expect(formatMs(2140.123456789)).toBe('2140ms');
+    expect(formatMs(87.6)).toBe('88ms');
+    expect(pluralize(1, 'cycle')).toBe('1 cycle');
+    expect(pluralize(2, 'cycle')).toBe('2 cycles');
+    expect(pluralize(1, 'collection')).toBe('1 collection');
+  });
+
+  it('normalizes RRF against the 2/(k+1) ceiling, defaulting k to 60', () => {
+    expect(rrfCeiling(60)).toBeCloseTo(2 / 61, 10);
+    expect(rrfCeiling(null)).toBeCloseTo(2 / 61, 10);
+    expect(rrfCeiling(undefined)).toBeCloseTo(2 / 61, 10);
+    expect(rrfCeiling(10)).toBeCloseTo(2 / 11, 10);
+  });
+
+  it('labels an unchecked verdict as not checked, never as ok', () => {
+    expect(verificationLabel(normalizeVerification(undefined))).toBe('not checked');
+    expect(verificationLabel(null)).toBe('unverified');
+  });
+});
 
 describe('pipeline helpers', () => {
   it('starts with the guardrail stage live', () => {
@@ -258,8 +311,26 @@ describe('wire normalizers', () => {
       sanitized_text: 'x',
       policy_violations: ['pii'],
       action_taken: 'block',
+      rails_checked: null,
+      mode: null,
     });
     expect(normalizeGuardrailResult('nope')).toBeNull();
+
+    // Optional backend fields pass through defensively; absent stays null.
+    expect(
+      normalizeGuardrailResult({
+        allowed: true,
+        sanitized_text: 'ok',
+        rails_checked: ['pii', 'prompt_injection'],
+        mode: 'policy',
+      }),
+    ).toMatchObject({
+      rails_checked: ['pii', 'prompt_injection'],
+      mode: 'policy',
+    });
+    expect(
+      normalizeGuardrailResult({ allowed: true, rails_checked: 'pii', mode: 42 })?.mode,
+    ).toBeNull();
   });
 });
 
@@ -900,7 +971,7 @@ describe('component rendering', () => {
     );
     expect(markup).toContain('show their work');
     expect(markup).toContain('aria-label="Ask Meridian a question"');
-    expect(markup).toContain('8 chunks');
+    expect(markup).toContain('5 chunks');
     expect(markup).toContain('Remediation window');
     expect(markup).toContain('Ask Meridian a question');
   });
@@ -922,6 +993,42 @@ describe('component rendering', () => {
     );
     expect(citationIndices('no markers here').size).toBe(0);
     expect(citationIndices('[0] is not a citation').size).toBe(0);
+  });
+
+  it('highlights whole query tokens only, never substrings of other words', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const hostRoot = createRoot(host);
+    const source = {
+      ...CHUNK,
+      text: 'The stores restores stored goods daily.',
+      scores: { rrf: 0.016, rerank: null },
+    };
+
+    act(() => {
+      hostRoot.render(
+        <EvidenceLens
+          open
+          onClose={() => undefined}
+          tab="cited"
+          onTabChange={() => undefined}
+          sources={normalizeSearchResults([source])}
+          verification={null}
+          query="stores goods"
+          answerText="Goods are stored [1]."
+        />,
+      );
+    });
+
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Evidence lens"]');
+    const marks = [...(dialog?.querySelectorAll('mark') ?? [])].map((mark) => mark.textContent);
+    expect(marks).toEqual(['stores', 'goods']);
+    // Null rerank scores render no chip; the rrf bar is ceiling-normalized.
+    expect(dialog?.textContent).not.toContain('rerank');
+    expect(dialog?.textContent).toContain('rrf');
+
+    act(() => hostRoot.unmount());
+    host.remove();
   });
 
   it('portals the lens outside any transformed ancestor', async () => {
@@ -1066,7 +1173,7 @@ describe('retrieval lab contract', () => {
   it('builds the override payload the API accepts', () => {
     expect(buildRetrievePayload('  q  ', DEFAULT_RETRIEVAL_OVERRIDES)).toEqual({
       query: 'q',
-      top_k: 8,
+      top_k: 5,
       debug: true,
     });
 
@@ -1139,7 +1246,7 @@ describe('retrieval lab contract', () => {
     expect(url).toBe('/v1/retrieve');
     expect(JSON.parse(String(init.body))).toEqual({
       query: 'remediation window',
-      top_k: 8,
+      top_k: 5,
       debug: true,
     });
 

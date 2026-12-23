@@ -1109,6 +1109,31 @@ describe('ReviewQueuePanel', () => {
     );
   });
 
+  it('banners disabled graph extraction and keeps a single download action at zero items', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/v1/review/items': () => [],
+        '/health/ready': () => ({ ready: true, graph: 'disabled' }),
+      }),
+    );
+
+    mount(<ReviewQueuePanel />);
+    await waitFor(
+      () => document.body.textContent?.includes('Graph extraction disabled') === true,
+      'graph-disabled banner',
+    );
+
+    expect(document.body.textContent).toContain('No extractions to review');
+    expect(document.body.textContent).not.toContain(
+      'Low-confidence extractions will appear here as new',
+    );
+    const downloads = [...document.body.querySelectorAll('button')].filter((button) =>
+      button.textContent?.includes('Download'),
+    );
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0]?.textContent).toContain('Download Golden JSON');
+  });
+
   it('surfaces a queue failure with a retry', async () => {
     let failing = true;
     harness.handle(

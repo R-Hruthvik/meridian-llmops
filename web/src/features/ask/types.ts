@@ -78,7 +78,7 @@ export interface AskControls {
 }
 
 export const DEFAULT_ASK_CONTROLS: AskControls = {
-  top_k: 8,
+  top_k: 5,
   max_cycles: 3,
   enforce_guardrails: true,
 };
@@ -89,6 +89,16 @@ export const CONTROL_LIMITS = {
 } as const;
 
 export type EvidenceTab = 'cited' | 'lab' | 'guardrails';
+
+/** Integer-ms display: backend timings arrive as long floats; never show them raw. */
+export function formatMs(ms: number): string {
+  return Number.isFinite(ms) ? `${Math.round(ms)}ms` : '—';
+}
+
+/** `1 cycle` / `2 cycles` — pluralize without a bespoke helper per call site. */
+export function pluralize(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
 
 export interface EvidenceLensState {
   open: boolean;
@@ -438,7 +448,7 @@ export interface RetrievalOverrides {
 }
 
 export const DEFAULT_RETRIEVAL_OVERRIDES: RetrievalOverrides = {
-  top_k: 8,
+  top_k: 5,
   expand: false,
   adjacent_window: 1,
   rerank: null,
@@ -482,10 +492,26 @@ export function normalizeGuardrailResult(input: unknown): GuardrailResult | null
     Array.isArray(input.policy_violations);
   if (!hasSignal) return null;
 
+  const railsRaw = input.rails_checked ?? input.rails;
+  const railsChecked = Array.isArray(railsRaw)
+    ? railsRaw.flatMap((rail): string[] =>
+        typeof rail === 'string' && rail.trim().length > 0
+          ? [rail.trim()]
+          : typeof rail === 'number'
+            ? [String(rail)]
+            : [],
+      )
+    : typeof railsRaw === 'string' && railsRaw.trim().length > 0
+      ? [railsRaw.trim()]
+      : null;
+
   return {
     allowed: input.allowed === true,
     sanitized_text: asString(input.sanitized_text),
     policy_violations: asStringArray(input.policy_violations),
     action_taken: asString(input.action_taken, input.allowed === true ? 'allow' : 'block'),
+    rails_checked: railsChecked !== null && railsChecked.length > 0 ? railsChecked : null,
+    mode:
+      typeof input.mode === 'string' && input.mode.trim().length > 0 ? input.mode.trim() : null,
   };
 }

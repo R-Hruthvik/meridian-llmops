@@ -681,7 +681,7 @@ function BackendCard({
       ) : null}
 
       {detail ? (
-        <p className="truncate text-[9.5px] text-ink-faint" title={detail}>
+        <p className="break-words text-[9.5px] leading-snug text-ink-faint" title={detail}>
           {detail}
         </p>
       ) : null}
@@ -1084,7 +1084,10 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
                     primaryValue={index.vector.total_points}
                     stats={[
                       { label: 'dimension', value: index.vector.vector_dimension },
-                      { label: 'collections', value: index.vector.collections.length },
+                      {
+                        label: index.vector.collections.length === 1 ? 'collection' : 'collections',
+                        value: index.vector.collections.length,
+                      },
                     ]}
                     breakdown={index.vector.collections.map((name) => ({
                       label: name,

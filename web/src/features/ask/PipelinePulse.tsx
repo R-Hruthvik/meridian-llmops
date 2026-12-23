@@ -12,7 +12,7 @@ import { AlertTriangle, Check, Minus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { SPRING_SNAPPY, prefersReducedMotion } from '../../core/motion';
-import type { PipelineStage, PipelineStageStatus } from './types';
+import { formatMs, pluralize, type PipelineStage, type PipelineStageStatus } from './types';
 
 export interface PipelinePulseProps {
   stages: PipelineStage[];
@@ -80,7 +80,7 @@ function StageNode({ stage, index }: { stage: PipelineStage; index: number }) {
       </span>
 
       {stage.ms !== null && index >= 0 ? (
-        <span className="tabular hidden text-[10px] text-ink-faint lg:inline">{stage.ms}ms</span>
+        <span className="tabular hidden text-[10px] text-ink-faint lg:inline">{formatMs(stage.ms)}</span>
       ) : null}
     </span>
   );
@@ -157,7 +157,7 @@ export function PipelinePulse({
 
       {cycles !== null && cycles > 1 ? (
         <span className="ml-0.5 rounded-pill border border-hairline bg-subtle px-1.5 py-0.5 text-[10px] font-medium tabular text-ink-muted">
-          {cycles} cycles
+          {pluralize(cycles, 'cycle')}
         </span>
       ) : null}
 

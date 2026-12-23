@@ -24,6 +24,7 @@ import {
   normalizeQueryResponse,
   normalizeSearchResults,
   normalizeVerification,
+  pluralize,
   type AskControls,
   type AskMessage,
   type AskMessageStatus,
@@ -450,7 +451,9 @@ export function useAskStream(): UseAskStreamResult {
           }
           if (Number.isFinite(cycles)) {
             setStages((stages) =>
-              stages.map((stage) => (stage.id === 'retrieval' ? { ...stage, detail: `${cycles} cycles` } : stage)),
+              stages.map((stage) =>
+          stage.id === 'retrieval' ? { ...stage, detail: pluralize(cycles, 'cycle') } : stage,
+        ),
             );
           }
         }

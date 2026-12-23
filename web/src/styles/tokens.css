@@ -92,7 +92,6 @@
     /* Layout rhythm */
     --dock-height: 68px;
     --dock-clearance: 10rem;
-    --dock-fade-height: 8rem;
     --shell-max-width: 1400px;
     /* Shell height — dvh keeps fixed chrome inside the mobile visual viewport. */
     --shell-min-height: 100vh;

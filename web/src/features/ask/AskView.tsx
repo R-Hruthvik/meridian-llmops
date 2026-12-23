@@ -51,11 +51,17 @@ import {
   STAGGER_ITEM,
 } from '../../core/motion';
 import type { QueryResponse, SearchResult, VerificationSummary } from '../../core/types';
-import EvidenceLens, { verificationLabel, verificationTone } from './EvidenceLens';
+import EvidenceLens, {
+  citationIndices,
+  verificationLabel,
+  verificationTone,
+} from './EvidenceLens';
 import PipelinePulse from './PipelinePulse';
 import {
   CONTROL_LIMITS,
   DEFAULT_ASK_CONTROLS,
+  formatMs,
+  pluralize,
   SAMPLE_PROMPTS,
   type AskControls,
   type AskMessage,
@@ -606,7 +612,7 @@ function Composer({
           }}
           rows={1}
           aria-label="Ask Meridian a question"
-          placeholder={compact ? 'Ask a follow-up…' : 'Ask anything about your corpus…'}
+          placeholder={compact ? 'Ask another question…' : 'Ask anything about your corpus…'}
           className={cx(
             'min-h-[40px] w-full resize-none bg-transparent px-2 py-2 text-[14px] leading-relaxed text-ink outline-none placeholder:text-ink-faint',
             compact ? 'max-h-[116px]' : 'max-h-[188px]',
@@ -695,12 +701,7 @@ function Hero({
   disabled: boolean;
 }) {
   return (
-    <motion.div
-      variants={STAGGER_CONTAINER}
-      initial="initial"
-      animate="animate"
-      className="relative isolate mx-auto flex w-full max-w-3xl flex-col items-center gap-7 pt-2 sm:gap-8 sm:pt-10"
-    >
+    <div className="relative isolate mx-auto flex w-full max-w-3xl flex-col items-center gap-7 pt-2 sm:gap-8 sm:pt-10">
       {/* Ambient light pools — purely decorative, drift slowly behind the hero.
           The wrapper is masked so the blurred pools dissolve before the box
           edge instead of showing a straight rectangular cut. */}
@@ -728,7 +729,7 @@ function Hero({
         />
       </div>
 
-      <motion.div variants={STAGGER_ITEM} className="flex flex-col items-center gap-3 text-center">
+      <div className="flex flex-col items-center gap-3 text-center">
         <h1 className="max-w-2xl text-balance text-[clamp(1.9rem,4.2vw,3rem)] font-semibold leading-[1.06] tracking-[-0.045em] text-ink">
           Answers that{' '}
           <span className="bg-gradient-to-r from-accent to-accent/60 bg-clip-text text-transparent">
@@ -741,13 +742,11 @@ function Hero({
           Meridian retrieves, re-reads and verifies before it answers. Open any citation to inspect
           the exact chunk it came from.
         </p>
-      </motion.div>
+      </div>
 
-      <motion.div variants={STAGGER_ITEM} className="w-full">
-        {composer}
-      </motion.div>
+      <div className="w-full">{composer}</div>
 
-      <motion.div variants={STAGGER_ITEM} className="grid w-full gap-2 sm:grid-cols-3">
+      <div className="grid w-full gap-2 sm:grid-cols-3">
         {SAMPLE_PROMPTS.map((prompt) => (
           <SpotlightCard
             key={prompt.id}
@@ -769,8 +768,8 @@ function Hero({
             </span>
           </SpotlightCard>
         ))}
-      </motion.div>
-    </motion.div>
+      </div>
+    </div>
   );
 }
 
@@ -838,6 +837,9 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
   const streaming = message.status === 'streaming';
   const model = response?.serving.model ?? response?.serving_model ?? null;
   const latency = message.elapsedMs ?? null;
+  const citedCount = [...citationIndices(message.content)].filter(
+    (index) => index >= 1 && index <= sources.length,
+  ).length;
 
   return (
     <motion.div
@@ -874,13 +876,15 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
           <div className="ml-auto flex items-center gap-2 text-[10px] text-ink-faint">
             {response ? (
               <>
-                <span className="tabular">{response.cycle_count} cycles</span>
+                <span className="tabular">{pluralize(response.cycle_count, 'cycle')}</span>
                 <span className="opacity-40">·</span>
-                <span className="tabular">{latency ?? response.execution_time_ms}ms</span>
+                <span className="tabular">{formatMs(latency ?? response.execution_time_ms)}</span>
                 {model ? (
                   <>
                     <span className="opacity-40">·</span>
-                    <span className="max-w-[10rem] truncate font-mono">{model}</span>
+                    <span className="max-w-[10rem] truncate font-mono" title={model}>
+                      {model}
+                    </span>
                   </>
                 ) : null}
               </>
@@ -924,7 +928,11 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
         <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2.5">
           <LensButton
             icon={Files}
-            label={`Evidence · ${sources.length}`}
+            label={
+              citedCount > 0 && sources.length > 0
+                ? `Evidence · ${citedCount} cited · ${sources.length} retrieved`
+                : `Evidence · ${sources.length}`
+            }
             onClick={() => onOpenLens(message.id, 'cited')}
             accent
           />

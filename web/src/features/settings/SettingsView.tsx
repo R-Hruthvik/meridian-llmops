@@ -11,7 +11,8 @@
  * Credentials are write-only: the API never returns a key, so the UI shows a
  * masked state and only ever sends a key the operator has just typed. The update
  * payload is built field-by-field: changed values only, a blank key is never
- * sent, and clearing the base URL or model removes the stored value.
+ * sent. Blank base URL/model submissions keep the stored value: the server's
+ * merge never wipes a saved value with a blank one.
  */
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -113,6 +114,7 @@ export const PROVIDERS: ProviderMeta[] = [
   { id: 'deepseek', label: 'DeepSeek', hint: 'Reasoning models', icon: Cpu },
   { id: 'ollama', label: 'Ollama', hint: 'Local runtime', icon: HardDrive },
   { id: 'custom', label: 'Custom', hint: 'OpenAI-compatible', icon: Plug },
+  { id: 'mock', label: 'Mock', hint: 'Offline · always available', icon: FlaskConical },
 ];
 
 const FALLBACK_META: ProviderMeta = {
@@ -135,7 +137,8 @@ export interface ProviderStatus {
   detail: string | null;
 }
 
-/** Fills the 7 canonical providers from either shape of `/v1/settings/providers`. */
+/** Fills the canonical providers (incl. always-available Mock) from either
+ *  shape of `/v1/settings/providers`. */
 export function normalizeProviders(
   raw: unknown,
   settings: LLMSettingsResponse | null = null,
@@ -181,7 +184,12 @@ export function normalizeProviders(
 
   return PROVIDERS.map((meta) => {
     const entry = parsed.get(meta.id);
-    const configured = entry?.configured ?? settings?.providers_configured?.[meta.id] ?? false;
+    // Mock runs offline with no key: configured by definition, whatever the
+    // providers payload reports.
+    const configured =
+      meta.id === 'mock'
+        ? true
+        : (entry?.configured ?? settings?.providers_configured?.[meta.id] ?? false);
     const baseUrl =
       entry?.base_url ??
       (meta.id === 'custom'
@@ -230,8 +238,13 @@ export function normalizeLLMSettings(raw: unknown): LLMSettingsResponse | null {
     providersConfigured[key] = asBool(value);
   }
 
+  const activeRaw = raw['active_provider'] ?? raw['provider'];
+  const activeProvider = isRecord(activeRaw)
+    ? (firstString(activeRaw['id'], activeRaw['provider'], activeRaw['name']) ?? 'unknown')
+    : asString(activeRaw, 'unknown');
+
   return {
-    active_provider: asString(raw['active_provider'] ?? raw['provider'], 'unknown'),
+    active_provider: activeProvider,
     default_model: asString(raw['default_model'] ?? raw['model'], ''),
     base_url: asString(raw['base_url'], ''),
     litellm_base_url: firstString(raw['litellm_base_url']),
@@ -284,8 +297,8 @@ export function changedFields(draft: SettingsDraft, baseline: SettingsBaseline):
 
 /**
  * Changed fields only. A typed API key is sent; a blank key is never sent.
- * Clearing the base URL or model (changed to empty) sends an empty value so the
- * server can remove the stored value. Unchanged fields are omitted.
+ * Clearing the base URL or model (changed to empty) sends an empty value; the
+ * server keeps the saved value on blank submissions. Unchanged fields are omitted.
  */
 export function buildSettingsPayload(
   draft: SettingsDraft,
@@ -385,7 +398,7 @@ export function normalizeTestOutcome(
       ? `Credentials accepted${models.length > 0 ? ` · ${models.length} models` : ''}`
       : 'Credential test failed');
 
-  return { ok, message, models, latencyMs };
+  return { ok, message, models, latencyMs: Math.round(latencyMs) };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -521,7 +534,7 @@ interface Snapshot {
 }
 
 export function SettingsView() {
-  const { setApiKey, hasApiKeyOverride, tenantId, setTenantId } = useAuth();
+  const { setApiKey, hasApiKeyOverride, tenantId } = useAuth();
 
   const [settings, setSettings] = useState<LLMSettingsResponse | null>(null);
   const [providersRaw, setProvidersRaw] = useState<unknown>(null);
@@ -543,7 +556,6 @@ export function SettingsView() {
   const [notice, setNotice] = useState<{ tone: StatusTone; message: string } | null>(null);
 
   const [keyDraft, setKeyDraft] = useState('');
-  const [tenantDraft, setTenantDraft] = useState(tenantId);
   const [revealClientKey, setRevealClientKey] = useState(false);
 
   const noticeTimer = useRef<number | null>(null);
@@ -562,10 +574,6 @@ export function SettingsView() {
     },
     [],
   );
-
-  useEffect(() => {
-    setTenantDraft(tenantId);
-  }, [tenantId]);
 
   /* ---------------- loading ---------------- */
   const load = useCallback(async (): Promise<Snapshot> => {
@@ -748,19 +756,9 @@ export function SettingsView() {
     flash('neutral', 'API key override cleared - falling back to the server key');
   }, [flash, setApiKey]);
 
-  const applyTenant = useCallback(() => {
-    const trimmed = tenantDraft.trim();
-    if (!trimmed) {
-      flash('warn', 'Tenant id cannot be empty');
-      return;
-    }
-    setTenantId(trimmed);
-    flash('ok', `Tenant scope set to "${trimmed}"`);
-  }, [flash, setTenantId, tenantDraft]);
-
   /* ---------------- render ---------------- */
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 pb-[var(--dock-clearance)]">
       {/* header */}
       <motion.header
         variants={STAGGER_ITEM}
@@ -773,7 +771,7 @@ export function SettingsView() {
             Settings
           </h1>
           <p className="max-w-xl text-[12.5px] leading-relaxed text-ink-muted">
-            Route the gateway at a provider, rotate credentials, and scope this browser to a tenant.
+            Route the gateway at a provider and rotate credentials.
           </p>
         </div>
 
@@ -902,7 +900,9 @@ export function SettingsView() {
             <dl className="grid gap-1 border-t border-hairline pt-2 font-mono text-[10.5px]">
               <div className="flex items-baseline justify-between gap-3">
                 <dt className="shrink-0 text-ink-faint">Base URL</dt>
-                <dd className="truncate text-ink-muted">{settings.base_url || '—'}</dd>
+                <dd className="truncate text-ink-muted">
+                  {settings.base_url || settings.custom_base_url || '—'}
+                </dd>
               </div>
               {settings.litellm_base_url ? (
                 <div className="flex items-baseline justify-between gap-3">
@@ -910,7 +910,7 @@ export function SettingsView() {
                   <dd className="truncate text-ink-muted">{settings.litellm_base_url}</dd>
                 </div>
               ) : null}
-              {settings.custom_base_url ? (
+              {settings.custom_base_url && settings.custom_base_url !== settings.base_url ? (
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="shrink-0 text-ink-faint">Custom endpoint</dt>
                   <dd className="truncate text-ink-muted">{settings.custom_base_url}</dd>
@@ -958,7 +958,9 @@ export function SettingsView() {
                 Client auth &amp; tenant
               </p>
               <p className="mt-1 text-[12px] text-ink-muted">
-                Scoped to this browser only. Requests carry your API key and tenant automatically.
+                The tenant is assigned by the server from your API key. The key override below is
+                sent as the <span className="font-mono">X-API-Key</span> header from this browser
+                only.
               </p>
             </div>
             <StatusBadge
@@ -969,7 +971,7 @@ export function SettingsView() {
           </div>
 
           <Field
-            label="Client API key"
+            label="Browser API key override (X-API-Key)"
             hint={hasApiKeyOverride ? 'Configured (masked)' : 'Not set'}
           >
             <div className="flex items-center gap-1.5">
@@ -1025,34 +1027,14 @@ export function SettingsView() {
             </div>
           </Field>
 
-          <Field label="Tenant id" hint={`active: ${tenantId}`}>
-            <div className="flex items-center gap-1.5">
-              <div className="relative min-w-0 flex-1">
-                <Building2
-                  className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-faint"
-                  strokeWidth={2.2}
-                />
-                <input
-                  value={tenantDraft}
-                  onChange={(event) => setTenantDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') applyTenant();
-                  }}
-                  placeholder="default"
-                  aria-label="Tenant id"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="h-8 w-full rounded-sm border border-hairline bg-elevated pl-7 pr-2 font-mono text-[11.5px] text-ink outline-none placeholder:text-ink-faint focus:border-accent/40"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={applyTenant}
-                disabled={tenantDraft.trim() === tenantId}
-                className="inline-flex h-8 shrink-0 items-center rounded-sm border border-hairline bg-elevated px-2.5 text-[10.5px] font-semibold text-ink-muted transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-              >
-                Apply tenant
-              </button>
+          <Field label="Active tenant" hint="server-assigned from your API key">
+            <div
+              role="status"
+              aria-label={`Active tenant ${tenantId}, assigned by the server from your API key`}
+              className="flex h-8 items-center gap-2 rounded-sm border border-hairline bg-subtle px-2 font-mono text-[11.5px] text-ink-muted"
+            >
+              <Building2 className="h-3 w-3 shrink-0 text-ink-faint" strokeWidth={2.2} />
+              <span className="min-w-0 truncate">{tenantId}</span>
             </div>
           </Field>
         </motion.section>
@@ -1118,7 +1100,11 @@ export function SettingsView() {
                   {selectedMeta.label}
                 </span>
                 {selectedStatus?.configured ? (
-                  <StatusBadge tone="ok" size="sm" label="Configured (masked)" />
+                  <StatusBadge
+                    tone="ok"
+                    size="sm"
+                    label={selected === 'mock' ? 'Always available' : 'Configured (masked)'}
+                  />
                 ) : (
                   <StatusBadge tone="neutral" size="sm" label="Not configured" />
                 )}
@@ -1152,7 +1138,13 @@ export function SettingsView() {
         <div className="grid gap-2.5 sm:grid-cols-2">
           <Field
             label="API key"
-            hint={selectedStatus?.configured ? 'Stored on the server. Leave blank to keep it.' : 'Paste a key to enable this provider.'}
+            hint={
+              selected === 'mock'
+                ? 'Mock needs no API key — it runs offline.'
+                : selectedStatus?.configured
+                  ? 'Stored on the server. Leave blank to keep it.'
+                  : 'Paste a key to enable this provider.'
+            }
           >
             <div className="relative">
               <KeyRound
@@ -1188,7 +1180,7 @@ export function SettingsView() {
             </div>
           </Field>
 
-          <Field label="Base URL" hint="Leave blank to remove the saved URL">
+          <Field label="Base URL" hint="Leave blank to keep the saved URL">
             <input
               value={baseUrlValue}
               onChange={(event) =>
@@ -1203,7 +1195,7 @@ export function SettingsView() {
           </Field>
         </div>
 
-        <Field label="Default model" hint={models.length > 0 ? `${models.length} discovered` : 'Leave blank to remove the saved model'}>
+        <Field label="Default model" hint={models.length > 0 ? `${models.length} discovered` : 'Leave blank to keep the saved model'}>
           <div className="flex items-center gap-1.5">
             <input
               value={modelValue}
@@ -1286,8 +1278,9 @@ export function SettingsView() {
         </AnimatePresence>
 
         <p className="border-t border-hairline pt-2 font-mono text-[9.5px] leading-relaxed text-ink-faint">
-          Saving sends changed fields only. A blank key is never sent. Clearing the
-          base URL or model removes the stored value.
+          Saving sends changed fields only. A blank key is never sent, and blank
+          base URL/model values keep the saved value — the server never wipes a
+          saved URL or model with a blank submission.
         </p>
       </motion.section>
     </div>

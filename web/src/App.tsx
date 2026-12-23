@@ -9,8 +9,9 @@
  *     faded/blurred mount left whole views unreadable for a beat.
  *   • `Ask` stays mounted across navigation. The conversation and any in-flight
  *     stream live in `AskView`'s component state, so unmounting it would wipe
- *     the thread and abort the answer. The Ask surface is portalled into a host
- *     element that is detached from the document while another view is active.
+ *     the thread and abort the answer. Ask renders directly in the document
+ *     from the first paint (no detached portal host to race with); a `hidden`
+ *     wrapper parks it while another view is active.
  *   • `MotionConfig reducedMotion="user"` makes framer-motion honour the OS
  *     `prefers-reduced-motion` setting for every JS-driven animation.
  *
@@ -18,17 +19,7 @@
  * component is always mounted under `<AuthProvider>`.
  */
 import { MotionConfig } from 'framer-motion';
-import {
-  Suspense,
-  lazy,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ComponentType,
-} from 'react';
-import { createPortal } from 'react-dom';
+import { Suspense, lazy, useEffect, useState, type ComponentType } from 'react';
 
 import { StudioShell, type NavView } from './components/shell/StudioShell';
 import AskView from './features/ask/AskView';
@@ -92,36 +83,13 @@ export function App() {
   const [activeView, setActiveView] = useState<NavView>('ask');
   const ActiveView = VIEWS[activeView];
 
-  /* Ask surface — a detached container that holds the Ask view while another
-     view is active. React keeps the component mounted either way, so the
-     thread survives navigation; detaching the container keeps the inactive
-     Ask DOM out of the document (and out of the tab order). */
-  const [askSurface] = useState<HTMLDivElement | null>(() =>
-    typeof document === 'undefined' ? null : document.createElement('div'),
-  );
-  const askHostRef = useRef<HTMLDivElement | null>(null);
+  /* Ask stays mounted (state + stream survive navigation) but renders
+     directly in the document, so the welcome hero is part of the first paint —
+     there is no detached portal surface whose imperative attach could race
+     the initial render and leave a blank viewport. The wrapper is `hidden`
+     while another view is active, which also drops it from the tab order. */
 
-  const attachAskHost = useCallback(
-    (node: HTMLDivElement | null) => {
-      askHostRef.current = node;
-      if (node && askSurface && askSurface.parentElement !== node) {
-        node.appendChild(askSurface);
-      }
-    },
-    [askSurface],
-  );
-
-  useLayoutEffect(() => {
-    const host = askHostRef.current;
-    if (!host || !askSurface) return;
-    if (activeView === 'ask') {
-      if (askSurface.parentElement !== host) host.appendChild(askSurface);
-    } else {
-      askSurface.parentElement?.removeChild(askSurface);
-    }
-  }, [activeView, askSurface]);
-
-  /* The Ask composer is portalled to <body>, outside the host element, so the
+  /* The thread composer is portalled to <body>, outside this wrapper, so the
      shell hides it with `body[data-meridian-view]` when Ask is not active. */
   useEffect(() => {
     document.body.dataset.meridianView = activeView;
@@ -130,7 +98,9 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <StudioShell activeView={activeView} onNavigate={setActiveView}>
-        <div ref={attachAskHost} data-view="ask" />
+        <div data-view="ask" hidden={activeView !== 'ask'} className={activeView === 'ask' ? undefined : 'hidden'}>
+          <AskView />
+        </div>
         {activeView !== 'ask' ? (
           <div data-view={activeView}>
             <Suspense fallback={<ViewFallback label={VIEW_LABELS[activeView]} />}>
@@ -138,7 +108,6 @@ export function App() {
             </Suspense>
           </div>
         ) : null}
-        {askSurface ? createPortal(<AskView />, askSurface) : null}
       </StudioShell>
     </MotionConfig>
   );

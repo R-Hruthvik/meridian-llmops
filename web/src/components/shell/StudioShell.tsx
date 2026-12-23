@@ -45,8 +45,6 @@ import {
   SCRIM_FADE,
   SPRING_GENTLE,
   SPRING_SNAPPY,
-  STAGGER_CONTAINER,
-  STAGGER_ITEM,
 } from '../../core/motion';
 import { StatusBadge, type StatusTone } from './StatusBadge';
 
@@ -292,7 +290,7 @@ function HealthPill({
                 aria-hidden="true"
                 className="tabular hidden text-[10px] font-normal opacity-60 sm:inline"
               >
-                {health.latencyMs}ms
+                {Math.round(health.latencyMs)}ms
               </span>
             ) : null}
           </span>
@@ -1018,7 +1016,6 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('root');
   const [paletteOpener, setPaletteOpener] = useState<HTMLElement | null>(null);
-  const [scrolled, setScrolled] = useState(false);
 
   const openPalette = useCallback((mode: PaletteMode = 'root', opener: HTMLElement | null = null) => {
     setPaletteOpener(opener);
@@ -1048,14 +1045,6 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paletteOpen, closePalette, openPalette]);
 
-  /* Hairline + blur once the viewport scrolls */
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 6);
-    onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-
   const activeLabel = NAV_ITEMS.find((item) => item.id === activeView)?.label ?? '';
 
   return (
@@ -1070,14 +1059,9 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
       </a>
 
       {/* ---------------- Top bar ---------------- */}
-      <header
-        className={cx(
-          'fixed inset-x-0 top-0 z-40 transition-[background-color,border-color,backdrop-filter] duration-300',
-          scrolled
-            ? 'border-b border-hairline bg-canvas/75 backdrop-blur-xl'
-            : 'border-b border-transparent bg-transparent',
-        )}
-      >
+      {/* Opaque at all times: a transparent top bar let the Ask pipeline
+          ribbon scroll visibly underneath it. */}
+      <header className="fixed inset-x-0 top-0 z-40 border-b border-hairline bg-canvas/85 backdrop-blur-xl">
         <div className="mx-auto flex h-14 w-full max-w-shell items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           {/* brand */}
           <div className="flex min-w-0 items-center gap-2.5">
@@ -1130,21 +1114,14 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
         id="meridian-main"
         className="relative z-10 mx-auto w-full max-w-shell flex-1 px-4 pb-[var(--dock-clearance)] pt-24 sm:px-6 sm:pt-28 lg:px-8"
       >
-        <motion.div
-          variants={STAGGER_CONTAINER}
-          initial="initial"
-          animate="animate"
-          className="flex flex-col gap-6"
-        >
-          <motion.div variants={STAGGER_ITEM}>{children}</motion.div>
-        </motion.div>
+        {/* Plain wrapper: view content must paint immediately. A stagger
+            variant here started every view (Ask included) at opacity 0. */}
+        <div className="flex flex-col gap-6">{children}</div>
       </main>
 
-      {/* fade behind the dock */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 h-[var(--dock-fade-height)] bg-gradient-to-t from-canvas via-canvas/85 to-transparent"
-      />
+      {/* No fade behind the dock: a gradient wash hid content scrolling
+          underneath it. Clearance padding on each view keeps the last
+          element reachable above the dock instead. */}
 
       <FloatingDock activeView={activeView} onNavigate={onNavigate} />
 
