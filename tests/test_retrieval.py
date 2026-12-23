@@ -355,7 +355,24 @@ def test_retrieval_params_report_effective_configuration(sample_chunks):
         "review_penalty": FLAGGED_CHUNK_PENALTY,
         "expand_adjacent": False,
         "adjacent_window": 0,
+        "min_dense_score": 0.0,
     }
+
+
+def test_min_dense_score_floor_excludes_chunks_below_it(sample_chunks):
+    retriever = build_retriever(sample_chunks)
+
+    floored = retriever.retrieve("vector database", top_k=8, min_dense_score=0.99)
+    assert floored.chunks == []
+    assert floored.params["min_dense_score"] == pytest.approx(0.99)
+
+    unfloored = retriever.retrieve("vector database", top_k=8, min_dense_score=0.0)
+    assert unfloored.chunks
+    assert unfloored.params["min_dense_score"] == pytest.approx(0.0)
+    assert all(
+        chunk.scores.get("dense") is None or chunk.scores["dense"] < 0.99
+        for chunk in unfloored.chunks
+    )
 
 
 def test_pool_size_floor_and_multiplier(sample_chunks):

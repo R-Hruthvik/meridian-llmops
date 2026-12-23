@@ -86,7 +86,8 @@ class RetrievalResult:
     """Ranked chunks plus per-stage timings and the effective retrieval parameters.
 
     `chunks` is already cut to top_k. `params` records what the run actually used:
-    top_k, pool, rrf_k, rerank, review_penalty, expand_adjacent and adjacent_window.
+    top_k, pool, rrf_k, rerank, review_penalty, expand_adjacent, adjacent_window
+    and min_dense_score.
     """
 
     query: str
@@ -290,6 +291,7 @@ class HybridRetriever:
         include_neighbors: bool = False,
         neighbor_window: int = 1,
         rerank: bool | None = None,
+        min_dense_score: float = 0.0,
         **kwargs: Any,
     ) -> RetrievalResult:
         _expand = bool(
@@ -307,6 +309,10 @@ class HybridRetriever:
         except (TypeError, ValueError):
             _window = 1
         _window = max(_window, 1)
+        # Dense floor; 0 disables. The /v1/retrieve endpoint passes the
+        # effective configured floor explicitly, so other callers (agent,
+        # evals) keep the historical unfiltered behaviour by default.
+        floor = max(0.0, float(min_dense_score or 0.0))
         pool = self.pool_size(top_k)
         # None follows the configured reranker; False disables it for this call.
         reranker = self.reranker if rerank is not False else None
@@ -425,6 +431,17 @@ class HybridRetriever:
                 ]
                 candidates.sort(key=lambda item: item[1]["final"], reverse=True)
 
+        if floor > 0:
+            # Drop candidates below the dense floor before the top_k cut,
+            # mirroring the dense path of the generation sufficiency gate.
+            # BM25-only chunks carry no dense score and cannot meet a
+            # dense floor, so they are excluded too.
+            candidates = [
+                (chunk, scores)
+                for chunk, scores in candidates
+                if _dense_meets_floor(scores, floor)
+            ]
+
         if _expand:
             selected = list(candidates[:top_k])
             selected_ids = {chunk.id for chunk, _ in selected}
@@ -461,6 +478,7 @@ class HybridRetriever:
             "review_penalty": FLAGGED_CHUNK_PENALTY,
             "expand_adjacent": _expand,
             "adjacent_window": _window if _expand else 0,
+            "min_dense_score": floor,
         }
         return RetrievalResult(
             query=query, top_k=top_k, chunks=chunks, timings_ms=timings, params=params
@@ -482,6 +500,15 @@ class HybridRetriever:
 
             return nullcontext()
         return self.tracer.span(name, **attributes)
+
+
+def _dense_meets_floor(scores: dict[str, Any], floor: float) -> bool:
+    dense = scores.get("dense")
+    return (
+        isinstance(dense, (int, float))
+        and not isinstance(dense, bool)
+        and float(dense) >= floor
+    )
 
 
 def _ms(started: float) -> float:

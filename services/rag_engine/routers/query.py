@@ -105,6 +105,13 @@ class RetrieveRequest(BaseModel):
     rerank: bool | None = Field(
         None, description="Force reranking on or off; default follows the configured reranker"
     )
+    min_dense_score: float | None = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Dense score floor; chunks with a dense score below it are "
+        "excluded (default: configured floor, 0 disables)",
+    )
 
 
 @router.post("/v1/retrieve")
@@ -138,6 +145,12 @@ async def retrieve_endpoint(
         overrides["adjacent_window"] = payload.adjacent_window
     if payload.rerank is not None:
         overrides["rerank"] = payload.rerank
+    effective_min_dense_score = (
+        payload.min_dense_score
+        if payload.min_dense_score is not None
+        else _settings.min_dense_score
+    )
+    overrides["min_dense_score"] = effective_min_dense_score
     result = retriever.retrieve(
         payload.query,
         top_k=payload.top_k,
@@ -147,7 +160,7 @@ async def retrieve_endpoint(
         session_id=payload.session_id,
         **overrides,
     )
-    params = {**result.params, "min_dense_score": _settings.min_dense_score}
+    params = {**result.params, "min_dense_score": effective_min_dense_score}
     return {
         "query": result.query,
         "top_k": result.top_k,
