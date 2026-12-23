@@ -181,6 +181,10 @@ def test_query_with_mock_provider_needs_no_key():
     assert data["serving_provider"] == "mock"
     assert data["serving_model"] == MOCK_MODEL
     assert data["degraded_reason"] is None
+    assert data["verified"] is False
+    assert data["verification"]["status"] != "supported"
+    assert data["verification"]["status"] == "citations_ok"
+    assert data["verification"]["scope"] == "format_and_numeric_consistency"
 
 
 def test_stream_with_mock_provider_reports_mock_serving_fields():
@@ -204,6 +208,10 @@ def test_stream_with_mock_provider_reports_mock_serving_fields():
     assert payload["serving_provider"] == "mock"
     assert payload["serving_model"] == MOCK_MODEL
     assert payload["degraded_reason"] is None
+    assert payload["verified"] is False
+    assert payload["verification"]["status"] != "supported"
+    assert payload["verification"]["status"] == "citations_ok"
+    assert payload["verification"]["scope"] == "format_and_numeric_consistency"
 
 
 def test_switching_active_provider_to_mock_resolves_the_mock_model():
