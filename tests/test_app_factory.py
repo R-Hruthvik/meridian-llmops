@@ -51,9 +51,16 @@ class FakeRetriever:
         self.chunks = chunks
 
     def retrieve(
-        self, query, top_k, tenant_id=None, debug=False, flagged_chunk_ids=None, session_id=None
+        self,
+        query,
+        top_k,
+        tenant_id=None,
+        debug=False,
+        flagged_chunk_ids=None,
+        session_id=None,
+        **kwargs,
     ):
-        return SimpleNamespace(query=query, top_k=top_k, chunks=[], timings_ms={})
+        return SimpleNamespace(query=query, top_k=top_k, chunks=[], timings_ms={}, params={})
 
 
 class FakeGraph:

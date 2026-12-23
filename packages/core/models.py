@@ -194,7 +194,7 @@ class UpdateLLMSettingsRequest(BaseModel):
         return v
 
 
-def _default_retrieval_top_k() -> int:
+def default_retrieval_top_k() -> int:
     from packages.core.settings import get_settings
 
     return get_settings().retrieval_default_top_k
@@ -214,7 +214,7 @@ class QueryRequest(BaseModel):
     )
     tenant_id: str = Field("default", description="Tenant or client identifier")
     top_k: int = Field(
-        default_factory=_default_retrieval_top_k,
+        default_factory=default_retrieval_top_k,
         ge=1,
         le=20,
         description="Number of chunks to retrieve",

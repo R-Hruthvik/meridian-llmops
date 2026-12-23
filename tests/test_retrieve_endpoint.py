@@ -88,3 +88,73 @@ def test_retrieve_ignores_spoofed_tenant_header(client):
     )
     assert resp.status_code == 200
     assert resp.json()["chunks"]
+
+
+def _params(resp):
+    assert resp.status_code == 200
+    return resp.json()["params"]
+
+
+def test_retrieve_reports_effective_parameters(client):
+    from packages.core.settings import get_settings
+
+    params = _params(
+        client.post(
+            "/v1/retrieve",
+            headers=HEADERS,
+            json={"query": "What is Qdrant?", "top_k": 3},
+        )
+    )
+    assert params["top_k"] == 3
+    assert params["pool"] == 20
+    assert params["rrf_k"] == 60
+    assert params["min_dense_score"] == pytest.approx(get_settings().min_dense_score)
+    assert params["rerank"] is False
+    assert params["review_penalty"] == pytest.approx(0.5)
+    assert params["expand_adjacent"] is False
+    assert params["adjacent_window"] == 0
+
+
+def test_retrieve_default_top_k_matches_configured_default(client):
+    from packages.core.settings import get_settings
+
+    params = _params(
+        client.post("/v1/retrieve", headers=HEADERS, json={"query": "Qdrant"})
+    )
+    expected = get_settings().retrieval_default_top_k
+    assert params["top_k"] == expected
+    assert params["pool"] == max(20, 4 * expected)
+
+
+def test_retrieve_applies_optional_overrides(client):
+    params = _params(
+        client.post(
+            "/v1/retrieve",
+            headers=HEADERS,
+            json={
+                "query": "Qdrant vector database",
+                "top_k": 2,
+                "expand": True,
+                "adjacent_window": 2,
+                "rerank": False,
+            },
+        )
+    )
+    assert params["top_k"] == 2
+    assert params["expand_adjacent"] is True
+    assert params["adjacent_window"] == 2
+    assert params["rerank"] is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"query": "x", "top_k": 0},
+        {"query": "x", "top_k": 21},
+        {"query": "x", "expand": True, "adjacent_window": 0},
+        {"query": "x", "expand": True, "adjacent_window": 6},
+        {"query": "x", "adjacent_window": 2},
+    ],
+)
+def test_retrieve_rejects_invalid_parameters(client, body):
+    assert client.post("/v1/retrieve", headers=HEADERS, json=body).status_code == 422

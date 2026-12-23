@@ -15,11 +15,14 @@ from packages.core.models import Chunk
 from services.ingestion.embedder import Embedder
 from services.ingestion.vector_store import QdrantChunkStore
 from services.rag_engine.retrieval.bm25 import BM25Index
-from services.rag_engine.retrieval.fusion import reciprocal_rank_fusion
+from services.rag_engine.retrieval.fusion import DEFAULT_RRF_K, reciprocal_rank_fusion
 
 # Multiplier applied to the final score of chunks a reviewer rejected or corrected
 # (issue #67). They keep their content but lose ranking authority.
 FLAGGED_CHUNK_PENALTY = 0.5
+
+# Floor for the per-stage candidate pool; the pool is max(pool_min, 4 * top_k).
+DEFAULT_POOL_MIN = 20
 
 
 @dataclass(frozen=True)
@@ -80,24 +83,35 @@ class RankedChunk:
 
 @dataclass(frozen=True)
 class RetrievalResult:
-    """Ranked chunks plus per-stage timings; `chunks` is already cut to top_k."""
+    """Ranked chunks plus per-stage timings and the effective retrieval parameters.
+
+    `chunks` is already cut to top_k. `params` records what the run actually used:
+    top_k, pool, rrf_k, rerank, review_penalty, expand_adjacent and adjacent_window.
+    """
 
     query: str
     top_k: int
     chunks: list[RankedChunk] = field(default_factory=list)
     timings_ms: dict[str, float] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 class HybridRetriever:
-    """Fuses dense vector search and BM25 sparse search with reciprocal rank fusion."""
+    """Fuses dense vector search and BM25 sparse search with reciprocal rank fusion.
+
+    Defaults: ``rrf_k=DEFAULT_RRF_K`` (60, the standard RRF constant) and
+    ``pool_min=DEFAULT_POOL_MIN`` (20). Each stage fetches
+    ``pool = max(pool_min, 4 * top_k)`` candidates before fusion, so the pool is
+    20 up to ``top_k=5`` and ``4 * top_k`` above it.
+    """
 
     def __init__(
         self,
         embedder: Embedder | None,
         vector_store: QdrantChunkStore,
         bm25_index: BM25Index | None = None,
-        rrf_k: int = 60,
-        pool_min: int = 20,
+        rrf_k: int = DEFAULT_RRF_K,
+        pool_min: int = DEFAULT_POOL_MIN,
         reranker: Any | None = None,
         tracer: Any | None = None,
     ):
@@ -257,6 +271,10 @@ class HybridRetriever:
         with self._bm25_lock:
             self.bm25_index.remove_chunks(chunk_ids)
 
+    def pool_size(self, top_k: int) -> int:
+        """Per-stage candidate pool for ``top_k``: ``max(pool_min, 4 * top_k)``."""
+        return max(self.pool_min, 4 * int(top_k))
+
     def retrieve(
         self,
         query: str,
@@ -271,6 +289,7 @@ class HybridRetriever:
         expand_neighbors: bool = False,
         include_neighbors: bool = False,
         neighbor_window: int = 1,
+        rerank: bool | None = None,
         **kwargs: Any,
     ) -> RetrievalResult:
         _expand = bool(
@@ -288,7 +307,9 @@ class HybridRetriever:
         except (TypeError, ValueError):
             _window = 1
         _window = max(_window, 1)
-        pool = max(self.pool_min, 4 * top_k)
+        pool = self.pool_size(top_k)
+        # None follows the configured reranker; False disables it for this call.
+        reranker = self.reranker if rerank is not False else None
         timings: dict[str, float] = {
             name: 0.0 for name in ("embed", "dense", "bm25", "fusion", "rerank")
         }
@@ -350,11 +371,11 @@ class HybridRetriever:
             }
             candidates.append((chunk, scores))
 
-        if self.reranker is not None and candidates:
+        if reranker is not None and candidates:
             stage = time.perf_counter()
             rerank_candidates = candidates[: max(20, 2 * top_k)]
             with self._span("rerank", tenant_id=tenant_id):
-                reranked = self.reranker.rerank(
+                reranked = reranker.rerank(
                     query=query,
                     chunks=[chunk for chunk, _ in rerank_candidates],
                     top_k=max(top_k, 1),
@@ -432,7 +453,18 @@ class HybridRetriever:
         if session_id and chunks:
             self.record_session_chunks(session_id, [c.chunk_id for c in chunks])
         timings["total"] = _ms(started)
-        return RetrievalResult(query=query, top_k=top_k, chunks=chunks, timings_ms=timings)
+        params: dict[str, Any] = {
+            "top_k": top_k,
+            "pool": pool,
+            "rrf_k": self.rrf_k,
+            "rerank": reranker is not None,
+            "review_penalty": FLAGGED_CHUNK_PENALTY,
+            "expand_adjacent": _expand,
+            "adjacent_window": _window if _expand else 0,
+        }
+        return RetrievalResult(
+            query=query, top_k=top_k, chunks=chunks, timings_ms=timings, params=params
+        )
 
     @staticmethod
     def _penalize(scores: dict[str, Any]) -> dict[str, Any]:
