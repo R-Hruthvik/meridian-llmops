@@ -261,6 +261,39 @@ def test_format_budgets_do_not_leak_between_documents():
     assert len(chunks) == 2
 
 
+def test_format_budgets_stay_per_document_across_repeated_mixed_ingests():
+    """Repeated mixed-format ingests must not drift: each doc uses its own format budget.
+
+    PDF target 400 merges the two 200-token paragraphs into one chunk; MD (350)
+    and TXT (300) split them into two. Any leaked budget changes the counts.
+    """
+    chunker = TokenAwareChunker()
+    # (FORMAT_CHUNK_PARAMS key, parsed format, expected target, expected chunk count)
+    sequence = [
+        ("txt", DocumentFormat.TXT, 300, 2),
+        ("pdf", DocumentFormat.PDF, 400, 1),
+        ("md", DocumentFormat.MARKDOWN, 350, 2),
+        ("pdf", DocumentFormat.PDF, 400, 1),
+        ("txt", DocumentFormat.TXT, 300, 2),
+    ]
+    for fmt_key, fmt, expected_target, expected_chunks in sequence:
+        parsed = ParsedDocument(
+            title=fmt_key,
+            format=fmt,
+            blocks=[
+                Block(kind="paragraph", text=" ".join(f"{fmt_key}a{i}" for i in range(200))),
+                Block(kind="paragraph", text=" ".join(f"{fmt_key}b{i}" for i in range(200))),
+            ],
+        )
+        chunks = chunker.chunk_document(
+            parsed, doc_id=f"{fmt_key}-doc", source=f"doc.{fmt_key}", source_format=fmt_key
+        )
+        assert len(chunks) == expected_chunks, fmt_key
+        assert chunker._resolve_budgets(fmt_key)[0] == expected_target
+        assert (chunker.target_tokens, chunker.max_tokens, chunker.overlap_tokens) == (350, 450, 50)
+        assert chunker.source_format == "default"
+
+
 def test_markdown_empty_anchor_headings_fall_back_to_real_headings():
     """Empty anchors like ``[](#how-to...)`` must not leak into heading_path."""
     from services.ingestion.parsers.md import parse_markdown
