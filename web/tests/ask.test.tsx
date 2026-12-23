@@ -311,8 +311,26 @@ describe('wire normalizers', () => {
       sanitized_text: 'x',
       policy_violations: ['pii'],
       action_taken: 'block',
+      rails_checked: null,
+      mode: null,
     });
     expect(normalizeGuardrailResult('nope')).toBeNull();
+
+    // Optional backend fields pass through defensively; absent stays null.
+    expect(
+      normalizeGuardrailResult({
+        allowed: true,
+        sanitized_text: 'ok',
+        rails_checked: ['pii', 'prompt_injection'],
+        mode: 'policy',
+      }),
+    ).toMatchObject({
+      rails_checked: ['pii', 'prompt_injection'],
+      mode: 'policy',
+    });
+    expect(
+      normalizeGuardrailResult({ allowed: true, rails_checked: 'pii', mode: 42 })?.mode,
+    ).toBeNull();
   });
 });
 

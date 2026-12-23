@@ -492,10 +492,26 @@ export function normalizeGuardrailResult(input: unknown): GuardrailResult | null
     Array.isArray(input.policy_violations);
   if (!hasSignal) return null;
 
+  const railsRaw = input.rails_checked ?? input.rails;
+  const railsChecked = Array.isArray(railsRaw)
+    ? railsRaw.flatMap((rail): string[] =>
+        typeof rail === 'string' && rail.trim().length > 0
+          ? [rail.trim()]
+          : typeof rail === 'number'
+            ? [String(rail)]
+            : [],
+      )
+    : typeof railsRaw === 'string' && railsRaw.trim().length > 0
+      ? [railsRaw.trim()]
+      : null;
+
   return {
     allowed: input.allowed === true,
     sanitized_text: asString(input.sanitized_text),
     policy_violations: asStringArray(input.policy_violations),
     action_taken: asString(input.action_taken, input.allowed === true ? 'allow' : 'block'),
+    rails_checked: railsChecked !== null && railsChecked.length > 0 ? railsChecked : null,
+    mode:
+      typeof input.mode === 'string' && input.mode.trim().length > 0 ? input.mode.trim() : null,
   };
 }

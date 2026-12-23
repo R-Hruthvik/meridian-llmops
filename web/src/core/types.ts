@@ -92,6 +92,10 @@ export interface GuardrailResult {
   sanitized_text: string;
   policy_violations: string[];
   action_taken: string;
+  /** Rails that actually ran, when the backend reports them; `null` = unknown. */
+  rails_checked?: string[] | null;
+  /** Evaluation mode reported by the backend (e.g. `policy`), when present. */
+  mode?: string | null;
 }
 
 /** Row in the Vault (document library). */

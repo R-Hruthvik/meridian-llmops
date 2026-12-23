@@ -1006,6 +1006,25 @@ function GuardrailTab({ sampleText }: { sampleText: string }) {
             ) : null}
           </div>
 
+          {state.result.rails_checked?.length || state.result.mode ? (
+            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-ink-faint">
+              {state.result.rails_checked?.length ? (
+                <span>
+                  rails checked:{' '}
+                  <span className="font-mono text-ink-muted">
+                    {state.result.rails_checked.join(', ')}
+                  </span>
+                </span>
+              ) : null}
+              {state.result.mode ? (
+                <span>
+                  mode ·{' '}
+                  <span className="font-mono uppercase text-ink-muted">{state.result.mode}</span>
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+
           {state.result.policy_violations.length > 0 ? (
             <ul className="flex flex-col gap-1">
               {state.result.policy_violations.map((violation, index) => (
