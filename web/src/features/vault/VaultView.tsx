@@ -32,7 +32,7 @@ import { useAuth } from '../../core/auth';
 import { SPRING_SNAPPY, STAGGER_CONTAINER, STAGGER_ITEM } from '../../core/motion';
 import type { DocumentSummary } from '../../core/types';
 import ChunkDrawer from './ChunkDrawer';
-import UploadZone from './UploadZone';
+import UploadZone, { formatBytes } from './UploadZone';
 
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
@@ -102,11 +102,25 @@ export function normalizeDocuments(raw: unknown): DocumentSummary[] {
         format: asString(item.format ?? item.file_type ?? item.type, 'doc'),
         source: asString(item.source ?? item.uri ?? item.path, 'Uploaded file'),
         chunk_count: toCount(item.chunk_count ?? item.chunks ?? item.num_chunks),
+        entity_count: toCount(
+          item.entities_count ?? item.entity_count ?? metadata['entities_count'],
+        ),
+        char_count: toCount(item.char_count ?? metadata['char_count']),
+        size_bytes: toCount(
+          item.size_bytes ?? item.size ?? item.file_size ?? metadata['size_bytes'] ?? metadata['size'],
+        ),
+        tenant_id: asString(item.tenant_id ?? metadata['tenant_id']),
         created_at: typeof createdAt === 'string' ? createdAt : undefined,
         metadata,
       },
     ];
   });
+}
+
+function formatCount(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return value.toLocaleString();
 }
 
 function formatDate(value?: string): string {
@@ -159,6 +173,17 @@ function DocumentCard({
   onInspect: () => void;
   onDelete: () => void;
 }) {
+  const chunkLabel =
+    document.chunk_count === undefined
+      ? 'chunks unknown'
+      : `${document.chunk_count.toLocaleString()} ${document.chunk_count === 1 ? 'chunk' : 'chunks'}`;
+  const sizeLabel =
+    document.size_bytes !== undefined
+      ? formatBytes(document.size_bytes)
+      : document.char_count !== undefined
+        ? `${formatCount(document.char_count)} chars`
+        : null;
+
   return (
     <motion.article
       variants={STAGGER_ITEM}
@@ -167,7 +192,17 @@ function DocumentCard({
       className="group relative flex flex-col gap-2.5 rounded-lg border border-hairline bg-elevated/80 p-3.5 shadow-hairline backdrop-blur-xl transition-colors hover:border-accent/30 transition-opacity duration-200 group-hover:opacity-60 hover:!opacity-100"
     >
       <div className="flex items-start justify-between gap-2">
-        <FormatBadge format={document.format} />
+        <div className="flex min-w-0 items-center gap-1.5">
+          <FormatBadge format={document.format} />
+          {document.tenant_id ? (
+            <span
+              title={`Tenant ${document.tenant_id}`}
+              className="max-w-[7.5rem] truncate rounded-pill border border-hairline bg-subtle px-1.5 py-[2px] font-mono text-[9px] text-ink-muted"
+            >
+              {document.tenant_id}
+            </span>
+          ) : null}
+        </div>
         <button
           type="button"
           onClick={onDelete}
@@ -186,9 +221,24 @@ function DocumentCard({
         <p className="mt-0.5 truncate font-mono text-[10px] text-ink-faint">{document.source}</p>
       </button>
 
-      <div className="mt-auto flex items-center justify-between gap-2 border-t border-hairline pt-2">
-        <span className="tabular text-[10.5px] text-ink-muted">
-          {document.chunk_count === undefined ? '—' : document.chunk_count.toLocaleString()} chunks
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-hairline pt-2">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular text-[10.5px] text-ink-muted">
+          <span>{chunkLabel}</span>
+          {sizeLabel ? (
+            <>
+              <span className="opacity-40">·</span>
+              <span>{sizeLabel}</span>
+            </>
+          ) : null}
+          {document.entity_count !== undefined ? (
+            <>
+              <span className="opacity-40">·</span>
+              <span>
+                {document.entity_count.toLocaleString()}{' '}
+                {document.entity_count === 1 ? 'entity' : 'entities'}
+              </span>
+            </>
+          ) : null}
         </span>
         <div className="flex items-center gap-2">
           <span className="text-[10px] text-ink-faint">{formatDate(document.created_at)}</span>
@@ -708,7 +758,7 @@ export function VaultView() {
             <button
               type="button"
               onClick={() => setConfirm({ kind: 'clear' })}
-              className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-hairline bg-elevated/80 px-2.5 text-[11px] font-semibold text-ink-muted shadow-hairline backdrop-blur-xl transition-colors hover:border-fail/30 hover:bg-fail-soft hover:text-fail-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fail/40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-fail/30 bg-fail-soft px-2.5 text-[11px] font-semibold text-fail-ink shadow-hairline backdrop-blur-xl transition-colors hover:border-fail/60 hover:bg-fail hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fail/40"
             >
               <Trash2 className="h-3 w-3" strokeWidth={2.4} />
               Clear all

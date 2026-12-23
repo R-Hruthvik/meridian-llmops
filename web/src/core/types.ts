@@ -101,6 +101,10 @@ export interface DocumentSummary {
   format: string;
   source: string;
   chunk_count?: number;
+  entity_count?: number;
+  char_count?: number;
+  size_bytes?: number;
+  tenant_id?: string;
   created_at?: string;
   metadata?: Record<string, unknown>;
 }

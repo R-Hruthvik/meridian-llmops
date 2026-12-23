@@ -5,8 +5,8 @@
  *   • `AskView` is eager — it is the first paint and must never wait on a chunk.
  *   • `Vault`, `Ops` and `Settings` are `React.lazy` route modules behind one
  *     `Suspense` boundary with a shape-matched skeleton.
- *   • View switches are wrapped in `AnimatePresence mode="wait"` so the outgoing
- *     surface finishes leaving before the incoming one settles in.
+ *   • View switches are not animated: navigation is high-frequency and a
+ *     faded/blurred mount left whole views unreadable for a beat.
  *   • `Ask` stays mounted across navigation. The conversation and any in-flight
  *     stream live in `AskView`'s component state, so unmounting it would wipe
  *     the thread and abort the answer. The Ask surface is portalled into a host
@@ -17,7 +17,7 @@
  * The provider (auth + theme + tenancy) lives one level up in `main.tsx`, so this
  * component is always mounted under `<AuthProvider>`.
  */
-import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
+import { MotionConfig } from 'framer-motion';
 import {
   Suspense,
   lazy,
@@ -31,7 +31,6 @@ import {
 import { createPortal } from 'react-dom';
 
 import { StudioShell, type NavView } from './components/shell/StudioShell';
-import { FADE_UP, SPRING_SNAPPY } from './core/motion';
 import AskView from './features/ask/AskView';
 
 /* -------------------------------------------------------------------------- */
@@ -132,35 +131,14 @@ export function App() {
     <MotionConfig reducedMotion="user">
       <StudioShell activeView={activeView} onNavigate={setActiveView}>
         <div ref={attachAskHost} data-view="ask" />
-<AnimatePresence mode="wait" initial={false}>
-          {activeView !== 'ask' ? (
-            <motion.div
-              key={activeView}
-              data-view={activeView}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.12 }}
-            >
-              <Suspense fallback={<ViewFallback label={VIEW_LABELS[activeView]} />}>
-                <ActiveView />
-              </Suspense>
-            </motion.div>
-          ) : null}
-        </AnimatePresence>
-        {askSurface ? (
-          createPortal(
-            <motion.div
-              variants={FADE_UP}
-              initial="initial"
-              animate="animate"
-              transition={SPRING_SNAPPY}
-            >
-              <AskView />
-            </motion.div>,
-            askSurface,
-          )
+        {activeView !== 'ask' ? (
+          <div data-view={activeView}>
+            <Suspense fallback={<ViewFallback label={VIEW_LABELS[activeView]} />}>
+              <ActiveView />
+            </Suspense>
+          </div>
         ) : null}
+        {askSurface ? createPortal(<AskView />, askSurface) : null}
       </StudioShell>
     </MotionConfig>
   );

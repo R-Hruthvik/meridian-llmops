@@ -59,6 +59,25 @@ export function verificationLabel(verification: VerificationSummary | null): str
   return verification.status.replace(/_/g, ' ');
 }
 
+/** Citation markers in an answer (`[1]`, `[2,4]`, `[3-5]`) → 1-based source indices. */
+export function citationIndices(answer: string): Set<number> {
+  const indices = new Set<number>();
+  const pattern = /\[(\d+(?:\s*[,\u2013\u2014-]\s*\d+)*)\]/g;
+  let match = pattern.exec(answer);
+  while (match) {
+    for (const part of (match[1] ?? '').split(/\s*[,\u2013\u2014-]\s*/)) {
+      const value = Number(part);
+      if (Number.isInteger(value) && value > 0) indices.add(value);
+    }
+    match = pattern.exec(answer);
+  }
+  return indices;
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
 function scorePercent(score: number): number {
   if (!Number.isFinite(score)) return 0;
   const scaled = score <= 1 ? score * 100 : score;
@@ -329,6 +348,8 @@ function ChunkCard({ result, index, query, highlighted = false, flagged = false 
 interface CitedEvidenceTabProps {
   sources: SearchResult[];
   verification: VerificationSummary | null;
+  /** The answer text, read for `[n]` citation markers. */
+  answer: string;
   query: string;
   highlightedChunkId: string | null;
   flaggedChunkIds: string[];
@@ -337,11 +358,48 @@ interface CitedEvidenceTabProps {
 function CitedEvidenceTab({
   sources,
   verification,
+  answer,
   query,
   highlightedChunkId,
   flaggedChunkIds,
 }: CitedEvidenceTabProps) {
   const rowRefs = useRef(new Map<string, HTMLElement>());
+
+  /* The answer decides which chunks are actually cited; retrieval may have
+     returned far more than the model used. */
+  const citedIndices = useMemo(() => citationIndices(answer), [answer]);
+  const cited = useMemo(
+    () =>
+      sources.flatMap((source, index) =>
+        citedIndices.has(index + 1) ? [{ source, index }] : [],
+      ),
+    [citedIndices, sources],
+  );
+  const retrievedOnly = useMemo(
+    () =>
+      sources.flatMap((source, index) =>
+        citedIndices.has(index + 1) ? [] : [{ source, index }],
+      ),
+    [citedIndices, sources],
+  );
+  const renderRows = (rows: Array<{ source: SearchResult; index: number }>) =>
+    rows.map(({ source, index }) => (
+      <div
+        key={`${source.chunk_id}-${index}`}
+        ref={(node) => {
+          if (node) rowRefs.current.set(source.chunk_id, node);
+          else rowRefs.current.delete(source.chunk_id);
+        }}
+      >
+        <ChunkCard
+          result={source}
+          index={index}
+          query={query}
+          highlighted={source.chunk_id === highlightedChunkId}
+          flagged={flaggedChunkIds.includes(source.chunk_id)}
+        />
+      </div>
+    ));
 
   useEffect(() => {
     if (!highlightedChunkId) return;
@@ -369,24 +427,41 @@ function CitedEvidenceTab({
           </p>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
-          {sources.map((source, index) => (
-            <div
-              key={`${source.chunk_id}-${index}`}
-              ref={(node) => {
-                if (node) rowRefs.current.set(source.chunk_id, node);
-                else rowRefs.current.delete(source.chunk_id);
-              }}
+        <div className="flex flex-col gap-3">
+          <section className="flex flex-col gap-2" aria-label="Cited chunks">
+            <p className="flex items-baseline gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+              Cited
+              <span className="tabular font-mono text-[10px] normal-case tracking-normal text-accent">
+                {cited.length}
+              </span>
+            </p>
+            {cited.length > 0 ? (
+              renderRows(cited)
+            ) : (
+              <p className="rounded-md border border-dashed border-hairline px-3 py-4 text-center text-[11px] leading-relaxed text-ink-muted">
+                No citation markers in this answer yet. Retrieved chunks are listed below.
+              </p>
+            )}
+          </section>
+
+          {retrievedOnly.length > 0 ? (
+            <details
+              open={cited.length === 0}
+              className="group rounded-md border border-hairline bg-subtle/40 px-2.5 py-2"
             >
-              <ChunkCard
-                result={source}
-                index={index}
-                query={query}
-                highlighted={source.chunk_id === highlightedChunkId}
-                flagged={flaggedChunkIds.includes(source.chunk_id)}
-              />
-            </div>
-          ))}
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint marker:hidden">
+                <ChevronDown
+                  className="h-3 w-3 transition-transform group-open:rotate-180"
+                  strokeWidth={2.4}
+                />
+                Retrieved · not cited
+                <span className="tabular font-mono text-[10px] normal-case tracking-normal text-ink-muted">
+                  {retrievedOnly.length}
+                </span>
+              </summary>
+              <div className="mt-2 flex flex-col gap-2">{renderRows(retrievedOnly)}</div>
+            </details>
+          ) : null}
         </div>
       )}
     </div>
@@ -793,6 +868,8 @@ export interface EvidenceLensProps {
   query: string;
   highlightedChunkId?: string | null;
   flaggedChunkIds?: string[];
+  /** The answer text: drives cited-vs-retrieved split and the guardrail prefill. */
+  answerText?: string;
   /** Prefills the guardrail tab (usually the last answer). */
   sampleText?: string;
 }
@@ -807,6 +884,7 @@ export function EvidenceLens({
   query,
   highlightedChunkId = null,
   flaggedChunkIds = [],
+  answerText = '',
   sampleText = '',
 }: EvidenceLensProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -892,7 +970,7 @@ export function EvidenceLens({
                 </h2>
                 {tab === 'cited' ? (
                   <p className="mt-0.5 truncate text-[11px] text-ink-muted">
-                    {sources.length} chunks · {verificationLabel(verification)}
+                    {plural(sources.length, 'chunk')} · {verificationLabel(verification)}
                   </p>
                 ) : null}
               </div>
@@ -951,6 +1029,7 @@ export function EvidenceLens({
                 <CitedEvidenceTab
                   sources={sources}
                   verification={verification}
+                  answer={answerText}
                   query={query}
                   highlightedChunkId={highlightedChunkId}
                   flaggedChunkIds={flaggedChunkIds}

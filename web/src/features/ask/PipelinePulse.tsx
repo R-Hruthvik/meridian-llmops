@@ -4,10 +4,11 @@
  * The stage ribbon that sits above a streaming answer. It reads the pipeline
  * state folded from SSE events (`retrieval_complete`, `token`,
  * `verification_complete`, `done`), ticks its own elapsed readout so the
- * message tree never re-renders for a clock, and offers the abort affordance.
+ * message tree never re-renders for a clock. The composer owns the single
+ * abort control; this ribbon only reports stage state.
  */
 import { motion } from 'framer-motion';
-import { AlertTriangle, Check, Square, X } from 'lucide-react';
+import { AlertTriangle, Check, Minus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { SPRING_SNAPPY, prefersReducedMotion } from '../../core/motion';
@@ -22,7 +23,6 @@ export interface PipelinePulseProps {
   elapsedMs?: number | null;
   cycles?: number | null;
   degradedReason?: string | null;
-  onAbort?: () => void;
   className?: string;
 }
 
@@ -35,6 +35,7 @@ const STAGE_TONE: Record<PipelineStageStatus, { ring: string; text: string; labe
   active: { ring: 'border-accent/60 text-accent', text: 'text-accent', label: 'text-ink' },
   complete: { ring: 'border-ok/40 bg-ok-soft text-ok-ink', text: 'text-ok-ink', label: 'text-ink-muted' },
   failed: { ring: 'border-fail/40 bg-fail-soft text-fail-ink', text: 'text-fail-ink', label: 'text-fail-ink' },
+  aborted: { ring: 'border-warn/40 bg-warn-soft text-warn-ink', text: 'text-warn-ink', label: 'text-warn-ink' },
 };
 
 function StageNode({ stage, index }: { stage: PipelineStage; index: number }) {
@@ -53,6 +54,8 @@ function StageNode({ stage, index }: { stage: PipelineStage; index: number }) {
           <Check className="h-[9px] w-[9px]" strokeWidth={3.2} />
         ) : stage.status === 'failed' ? (
           <X className="h-[9px] w-[9px]" strokeWidth={3.2} />
+        ) : stage.status === 'aborted' ? (
+          <Minus className="h-[9px] w-[9px]" strokeWidth={3.2} />
         ) : stage.status === 'active' ? (
           <>
             <motion.span
@@ -90,7 +93,6 @@ export function PipelinePulse({
   elapsedMs = null,
   cycles = null,
   degradedReason = null,
-  onAbort,
   className,
 }: PipelinePulseProps) {
   const [now, setNow] = useState<number>(() => Date.now());
@@ -138,7 +140,13 @@ export function PipelinePulse({
                 aria-hidden="true"
                 className={cx(
                   'h-px w-2.5 rounded-full transition-colors',
-                  stage.status === 'pending' ? 'bg-hairline' : 'bg-accent/35',
+                  stage.status === 'pending'
+                    ? 'bg-hairline'
+                    : stage.status === 'aborted'
+                      ? 'bg-warn/40'
+                      : stage.status === 'failed'
+                        ? 'bg-fail/40'
+                        : 'bg-accent/35',
                 )}
               />
             ) : null}
@@ -168,17 +176,6 @@ export function PipelinePulse({
           <span className="tabular text-[10.5px] font-medium text-ink-muted">
             {(total / 1000).toFixed(total < 10_000 ? 1 : 0)}s
           </span>
-        ) : null}
-
-        {streaming && onAbort ? (
-          <button
-            type="button"
-            onClick={onAbort}
-            className="inline-flex h-5 items-center gap-1 rounded-pill border border-fail/30 bg-fail-soft px-1.5 text-[10px] font-semibold text-fail-ink transition-colors hover:border-fail/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fail/40"
-          >
-            <Square className="h-2 w-2 fill-current" strokeWidth={0} />
-            Abort
-          </button>
         ) : null}
       </span>
     </motion.div>

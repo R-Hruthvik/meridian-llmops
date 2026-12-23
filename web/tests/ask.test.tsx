@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider } from '../src/core/auth';
 import { AskView, renderAnswerMarkdown, verificationPillLabel } from '../src/features/ask/AskView';
-import EvidenceLens from '../src/features/ask/EvidenceLens';
+import EvidenceLens, { citationIndices } from '../src/features/ask/EvidenceLens';
 import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
   DEFAULT_ASK_CONTROLS,
@@ -656,6 +656,9 @@ describe('useAskStream', () => {
 
     expect(latest?.isStreaming).toBe(false);
     expect(latest?.messages[1]?.status).toBe('aborted');
+    // The in-flight stage is marked aborted, never left active (or checked).
+    expect(latest?.messages[1]?.pipeline[0]?.status).toBe('aborted');
+    expect(latest?.messages[1]?.pipeline.some((stage) => stage.status === 'active')).toBe(false);
   });
 
   it('surfaces an error when both transport paths fail', async () => {
@@ -899,19 +902,23 @@ describe('component rendering', () => {
     expect(markup).toContain('Ask Meridian a question');
   });
 
-  it('renders the pipeline ribbon with every stage', () => {
+  it('renders the pipeline ribbon with every stage and no duplicate stop control', () => {
     const markup = renderToStaticMarkup(
-      <PipelinePulse
-        stages={createPipeline()}
-        streaming
-        startedAt={Date.now() - 2400}
-        onAbort={() => undefined}
-      />,
+      <PipelinePulse stages={createPipeline()} streaming startedAt={Date.now() - 2400} />,
     );
     expect(markup).toContain('Guardrails');
     expect(markup).toContain('Retrieve');
-    expect(markup).toContain('Abort');
+    // The composer owns the single abort affordance.
+    expect(markup).not.toContain('Abort');
     expect(markup).toContain('role="status"');
+  });
+
+  it('maps citation markers in an answer to source indices', () => {
+    expect([...citationIndices('Thirty days [1]. Also [2,4] and [5-6].')].sort((a, b) => a - b)).toEqual(
+      [1, 2, 4, 5, 6],
+    );
+    expect(citationIndices('no markers here').size).toBe(0);
+    expect(citationIndices('[0] is not a citation').size).toBe(0);
   });
 
   it('portals the lens outside any transformed ancestor', async () => {

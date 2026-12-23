@@ -45,8 +45,10 @@ describe('motion presets', () => {
       expect(FADE_UP).toHaveProperty(key);
       expect(DRAWER_SLIDE).toHaveProperty(key);
     }
-    expect(DRAWER_SLIDE.animate).toMatchObject({ x: 0 });
-    expect(DRAWER_SLIDE.exit).toMatchObject({ x: '100%' });
+    // Drawers appear instantly (a mid-slide capture is clipped off-screen).
+    expect(DRAWER_SLIDE.initial).toMatchObject({ opacity: 1 });
+    expect(DRAWER_SLIDE.animate).toMatchObject({ opacity: 1 });
+    expect(DRAWER_SLIDE.exit).toMatchObject({ opacity: 0 });
   });
 
   it('drives staggering from the container', () => {
