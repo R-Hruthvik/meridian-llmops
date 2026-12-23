@@ -283,6 +283,16 @@ class HybridRetriever:
         with self._bm25_lock:
             self.bm25_index.remove_chunks(chunk_ids)
 
+    def remove_document(self, tenant_id: str, document_id: str) -> None:
+        """Evict one tenant's document from the lexical index only.
+
+        Other tenants keep their BM25 index objects untouched, so a delete
+        in tenant A cannot rebuild or evict tenant B's chunks, even when
+        both tenants hold a document with the same id.
+        """
+        with self._bm25_lock:
+            self.bm25_index.remove_document(tenant_id, document_id)
+
     def pool_size(self, top_k: int) -> int:
         """Per-stage candidate pool for ``top_k``: ``max(pool_min, 4 * top_k)``."""
         return max(self.pool_min, 4 * int(top_k))

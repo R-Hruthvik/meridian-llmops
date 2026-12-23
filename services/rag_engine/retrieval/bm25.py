@@ -296,6 +296,30 @@ class BM25Index:
             self._build_tenant(tenant)
         self._finish_mutation()
 
+    def remove_document(self, tenant_id: str, document_id: str) -> None:
+        """Evict exactly one tenant's chunks for a document, rebuilding only it.
+
+        A document id that also exists under another tenant is untouched:
+        the tenant partition is the scope, so deletion can never cross
+        tenant boundaries. Unknown tenant/document pairs are a no-op and
+        rebuild nothing.
+        """
+        tenant = str(tenant_id)
+        existing = self._tenant_chunks.get(tenant) or []
+        remaining = [chunk for chunk in existing if chunk.document_id != document_id]
+        if len(remaining) == len(existing):
+            return
+        self._tenant_chunks[tenant] = remaining
+        pairs = [
+            (chunk, chunk_tenant)
+            for chunk, chunk_tenant in zip(self.chunks, self._flat_tenants)
+            if not (chunk_tenant == tenant and chunk.document_id == document_id)
+        ]
+        self.chunks = [chunk for chunk, _ in pairs]
+        self._flat_tenants = [chunk_tenant for _, chunk_tenant in pairs]
+        self._build_tenant(tenant)
+        self._finish_mutation()
+
     def search(
         self, query: str, top_k: int = 5, tenant_id: str | None = None
     ) -> list[SearchResult]:

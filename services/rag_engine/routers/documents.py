@@ -33,6 +33,13 @@ ingestion_pipeline = ingestion_pipeline_ref
 retriever = retriever_ref
 
 
+def _refresh_tenant_lexical_index(tenant_id: str) -> None:
+    """Rebuild only ``tenant_id``'s lexical partition from the vector store."""
+    retriever.update_chunks(
+        vector_store.get_all_chunks(tenant_id), tenant_id=tenant_id
+    )
+
+
 @router.post("/v1/documents")
 async def upload_documents_endpoint(
     files: Annotated[list[UploadFile], File()],
@@ -89,7 +96,7 @@ async def upload_documents_endpoint(
                     "error": "Internal error while processing upload.",
                 }
             )
-    retriever.update_chunks(vector_store.get_all_chunks(None))
+    _refresh_tenant_lexical_index(tenant_id)
     try:
         settings = request.app.state.settings
         disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
@@ -130,7 +137,7 @@ async def ingest_document_endpoint(
             # A typed index failure must reach the caller with its own code.
             raise cause from None
         raise HTTPException(status_code=400, detail=str(error)) from error
-    retriever.update_chunks(vector_store.get_all_chunks(None))
+    _refresh_tenant_lexical_index(tenant_id)
     try:
         settings = request.app.state.settings
         disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
@@ -154,7 +161,7 @@ async def ingest_document_endpoint(
 async def clear_all_documents_endpoint(request: Request, tenant_id: str = Depends(require_admin)):
     """Clears all documents and chunks from dedicated storage and active memory."""
     count = await asyncio.to_thread(ingestion_pipeline.clear_all, tenant_id=tenant_id)
-    retriever.update_chunks(vector_store.get_all_chunks(None))
+    _refresh_tenant_lexical_index(tenant_id)
     try:
         settings = request.app.state.settings
         disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
@@ -192,7 +199,7 @@ async def seed_sample_documents_endpoint(request: Request, tenant_id: str = Depe
             )
             if getattr(result, "status", "") != "duplicate":
                 count += 1
-    retriever.update_chunks(vector_store.get_all_chunks(None))
+    _refresh_tenant_lexical_index(tenant_id)
     try:
         settings = request.app.state.settings
         disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
@@ -286,7 +293,6 @@ async def delete_document_endpoint(
         raise HTTPException(
             status_code=404, detail=f"Document '{doc_id}' not found in knowledge base."
         )
-    chunk_ids = [chunk["id"] for chunk in doc.get("chunks", [])]
     deleted = await asyncio.to_thread(
         ingestion_pipeline.delete_document, doc_id, tenant_id=tenant_id
     )
@@ -294,7 +300,7 @@ async def delete_document_endpoint(
         raise HTTPException(
             status_code=404, detail=f"Document '{doc_id}' not found in knowledge base."
         )
-    retriever.remove_chunks(chunk_ids)
+    retriever.remove_document(tenant_id, doc_id)
     try:
         settings = request.app.state.settings
         disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
