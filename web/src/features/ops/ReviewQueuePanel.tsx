@@ -16,7 +16,6 @@ import {
   CheckCheck,
   ChevronDown,
   Download,
-  FileJson,
   Loader2,
   PencilLine,
   RefreshCw,
@@ -564,6 +563,7 @@ export interface ReviewQueuePanelProps {
 export function ReviewQueuePanel({ className, onStats, onExported }: ReviewQueuePanelProps) {
   const { tenantId } = useContext(AuthContext) ?? { tenantId: 'default' };
   const [items, setItems] = useState<ReviewItemResponse[]>([]);
+  const [graphDisabled, setGraphDisabled] = useState(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -612,6 +612,26 @@ export function ReviewQueuePanel({ className, onStats, onExported }: ReviewQueue
   useEffect(() => {
     void load('initial');
   }, [load, tenantId]);
+
+  /* When the server reports the graph disabled, no new extractions will ever
+     land here — say so instead of promising they appear on ingest. */
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<unknown>('/health/ready')
+      .then((raw) => {
+        if (cancelled || !isRecord(raw)) return;
+        const state = [raw['graph'], raw['graph_status'], raw['graph_state'], raw['hare']].find(
+          (value): value is string => typeof value === 'string',
+        );
+        setGraphDisabled(state?.trim().toLowerCase() === 'disabled');
+      })
+      .catch(() => {
+        if (!cancelled) setGraphDisabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const counts = useMemo(() => countByStatus(items), [items]);
 
@@ -790,6 +810,19 @@ export function ReviewQueuePanel({ className, onStats, onExported }: ReviewQueue
         </div>
       </motion.section>
 
+      {/* ---------------- graph-disabled banner ---------------- */}
+      {graphDisabled ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-[7px] border border-warn/30 bg-warn-soft px-2.5 py-1.5"
+        >
+          <AlertTriangle className="h-3 w-3 shrink-0 text-warn-ink" strokeWidth={2.4} />
+          <p className="text-[11px] font-medium text-warn-ink">
+            Graph extraction disabled — new documents will not produce extractions to review.
+          </p>
+        </div>
+      ) : null}
+
       {/* ---------------- notice ---------------- */}
       <AnimatePresence initial={false}>
         {notice ? (
@@ -917,27 +950,30 @@ export function ReviewQueuePanel({ className, onStats, onExported }: ReviewQueue
           animate="animate"
           className="flex flex-col items-center gap-2.5 rounded-lg border border-dashed border-hairline bg-elevated/40 px-6 py-10 text-center"
         >
-          <span className="grid h-10 w-10 place-items-center rounded-full border border-ok/30 bg-ok-soft text-ok-ink">
-            <CheckCheck className="h-4 w-4" strokeWidth={2} />
+          <span
+            className={cx(
+              'grid h-10 w-10 place-items-center rounded-full border',
+              graphDisabled
+                ? 'border-warn/30 bg-warn-soft text-warn-ink'
+                : 'border-ok/30 bg-ok-soft text-ok-ink',
+            )}
+          >
+            {graphDisabled ? (
+              <AlertTriangle className="h-4 w-4" strokeWidth={2} />
+            ) : (
+              <CheckCheck className="h-4 w-4" strokeWidth={2} />
+            )}
           </span>
           <div>
             <h3 className="text-[14px] font-semibold tracking-[-0.01em] text-ink">
-              Review queue is clear
+              {graphDisabled ? 'No extractions to review' : 'Review queue is clear'}
             </h3>
             <p className="mx-auto mt-0.5 max-w-sm text-[11.5px] leading-relaxed text-ink-muted">
-              Nothing is waiting on a human. Low-confidence extractions will appear here as new
-              documents are ingested.
+              {graphDisabled
+                ? 'Graph extraction is disabled on the server, so ingested documents produce no extractions. Nothing is waiting on a human.'
+                : 'Nothing is waiting on a human. Low-confidence extractions will appear here as new documents are ingested.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void exportGolden()}
-            disabled={exporting}
-            className="inline-flex h-7 items-center gap-1.5 rounded-pill border border-hairline bg-elevated px-2.5 text-[10.5px] font-semibold text-ink-muted transition-colors hover:text-ink disabled:opacity-60"
-          >
-            <FileJson className="h-3 w-3" strokeWidth={2.4} />
-            Download golden set
-          </button>
         </motion.div>
       ) : visible.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-hairline px-6 py-9 text-center">
