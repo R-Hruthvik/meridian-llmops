@@ -385,7 +385,7 @@ export function normalizeTestOutcome(
       ? `Credentials accepted${models.length > 0 ? ` · ${models.length} models` : ''}`
       : 'Credential test failed');
 
-  return { ok, message, models, latencyMs };
+  return { ok, message, models, latencyMs: Math.round(latencyMs) };
 }
 
 /* -------------------------------------------------------------------------- */

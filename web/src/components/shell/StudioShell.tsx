@@ -290,7 +290,7 @@ function HealthPill({
                 aria-hidden="true"
                 className="tabular hidden text-[10px] font-normal opacity-60 sm:inline"
               >
-                {health.latencyMs}ms
+                {Math.round(health.latencyMs)}ms
               </span>
             ) : null}
           </span>

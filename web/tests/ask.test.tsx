@@ -13,11 +13,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { AuthProvider } from '../src/core/auth';
 import { AskView, renderAnswerMarkdown, verificationPillLabel } from '../src/features/ask/AskView';
-import EvidenceLens, { citationIndices } from '../src/features/ask/EvidenceLens';
+import EvidenceLens, { citationIndices, verificationLabel } from '../src/features/ask/EvidenceLens';
 import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
   buildRetrievePayload,
   DEFAULT_ASK_CONTROLS,
+  formatMs,
+  pluralize,
   DEFAULT_RETRIEVAL_OVERRIDES,
   normalizeGuardrailResult,
   normalizeQueryResponse,
@@ -194,6 +196,21 @@ describe('fresh Ask mount', () => {
 /* -------------------------------------------------------------------------- */
 /* Pure helpers                                                               */
 /* -------------------------------------------------------------------------- */
+
+describe('formatting helpers', () => {
+  it('rounds millisecond timings to integers and pluralizes counts', () => {
+    expect(formatMs(2140.123456789)).toBe('2140ms');
+    expect(formatMs(87.6)).toBe('88ms');
+    expect(pluralize(1, 'cycle')).toBe('1 cycle');
+    expect(pluralize(2, 'cycle')).toBe('2 cycles');
+    expect(pluralize(1, 'collection')).toBe('1 collection');
+  });
+
+  it('labels an unchecked verdict as not checked, never as ok', () => {
+    expect(verificationLabel(normalizeVerification(undefined))).toBe('not checked');
+    expect(verificationLabel(null)).toBe('unverified');
+  });
+});
 
 describe('pipeline helpers', () => {
   it('starts with the guardrail stage live', () => {

@@ -56,6 +56,8 @@ import PipelinePulse from './PipelinePulse';
 import {
   CONTROL_LIMITS,
   DEFAULT_ASK_CONTROLS,
+  formatMs,
+  pluralize,
   SAMPLE_PROMPTS,
   type AskControls,
   type AskMessage,
@@ -867,9 +869,9 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
           <div className="ml-auto flex items-center gap-2 text-[10px] text-ink-faint">
             {response ? (
               <>
-                <span className="tabular">{response.cycle_count} cycles</span>
+                <span className="tabular">{pluralize(response.cycle_count, 'cycle')}</span>
                 <span className="opacity-40">·</span>
-                <span className="tabular">{latency ?? response.execution_time_ms}ms</span>
+                <span className="tabular">{formatMs(latency ?? response.execution_time_ms)}</span>
                 {model ? (
                   <>
                     <span className="opacity-40">·</span>

@@ -35,6 +35,7 @@ import {
   asNumber,
   buildRetrievePayload,
   DEFAULT_RETRIEVAL_OVERRIDES,
+  formatMs,
   EMPTY_RETRIEVAL_PARAMS,
   isRecord,
   normalizeGuardrailResult,
@@ -63,6 +64,7 @@ export function verificationTone(verification: VerificationSummary | null): Stat
 
 export function verificationLabel(verification: VerificationSummary | null): string {
   if (!verification) return 'unverified';
+  if (verification.status === 'unchecked') return 'not checked';
   return verification.status.replace(/_/g, ' ');
 }
 
@@ -197,7 +199,9 @@ function VerificationPanel({ verification }: { verification: VerificationSummary
         <span className="font-mono text-[10px] text-ink-faint">
           scope · {verification.scope.replace(/_/g, ' ')}
         </span>
-        {issues === 0 ? (
+        {verification.status === 'unchecked' || verification.scope === 'unchecked' ? (
+          <span className="ml-auto text-[10px] font-medium text-ink-faint">not checked</span>
+        ) : issues === 0 ? (
           <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-ok-ink">
             <Check className="h-3 w-3" strokeWidth={2.6} />
             no issues
@@ -779,7 +783,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
               label={`${state.results.length} chunks`}
             />
             {state.ms !== null ? (
-              <span className="tabular text-[10px] text-ink-muted">{state.ms}ms round trip</span>
+              <span className="tabular text-[10px] text-ink-muted">{formatMs(state.ms)} round trip</span>
             ) : null}
             {methodCounts.map(([method, count]) => (
               <span
@@ -791,7 +795,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
             ))}
             {Object.entries(state.timings).map(([key, value]) => (
               <span key={key} className="rounded-pill bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted">
-                {key} {value}ms
+                {key} {formatMs(value)}
               </span>
             ))}
           </div>

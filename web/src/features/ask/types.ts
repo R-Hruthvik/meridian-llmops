@@ -90,6 +90,16 @@ export const CONTROL_LIMITS = {
 
 export type EvidenceTab = 'cited' | 'lab' | 'guardrails';
 
+/** Integer-ms display: backend timings arrive as long floats; never show them raw. */
+export function formatMs(ms: number): string {
+  return Number.isFinite(ms) ? `${Math.round(ms)}ms` : '—';
+}
+
+/** `1 cycle` / `2 cycles` — pluralize without a bespoke helper per call site. */
+export function pluralize(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
 export interface EvidenceLensState {
   open: boolean;
   tab: EvidenceTab;
