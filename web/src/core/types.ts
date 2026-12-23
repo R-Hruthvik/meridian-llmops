@@ -194,6 +194,17 @@ export interface GoldenCase {
   notes: string;
 }
 
+/** Per-component reachability from `GET /v1/settings/llm` (Lane A fields). */
+export interface LLMProviderReachability {
+  active_provider?: string | null;
+  /** `null` = the settings read did not probe this component. */
+  active_provider_reachable?: boolean | null;
+  active_provider_status?: string | null;
+  active_provider_via_litellm_proxy?: boolean | null;
+  litellm_proxy_reachable?: boolean | null;
+  litellm_proxy_status?: string | null;
+}
+
 /** LLM provider configuration surfaced in Settings. */
 export interface LLMSettingsResponse {
   active_provider: string;
@@ -204,4 +215,12 @@ export interface LLMSettingsResponse {
   provider_models?: Record<string, string> | null;
   provider_available_models?: Record<string, string[]> | null;
   providers_configured: Record<string, boolean>;
+  /** Reachability of the provider actually in use; absent/`null` = not checked. */
+  active_provider_reachable?: boolean | null;
+  active_provider_status?: string | null;
+  active_provider_via_litellm_proxy?: boolean | null;
+  /** Startup-probe verdict for the local LiteLLM proxy, kept separate. */
+  litellm_proxy_reachable?: boolean | null;
+  litellm_proxy_status?: string | null;
+  provider_status?: LLMProviderReachability | null;
 }
