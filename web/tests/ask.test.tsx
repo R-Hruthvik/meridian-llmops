@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import App from '../src/App';
 import { AuthProvider } from '../src/core/auth';
 import { AskView, renderAnswerMarkdown, verificationPillLabel } from '../src/features/ask/AskView';
 import EvidenceLens, { citationIndices } from '../src/features/ask/EvidenceLens';
@@ -164,6 +165,30 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+});
+
+describe('fresh Ask mount', () => {
+  it('paints hero and composer on the first render, with no async gating', () => {
+    act(() => {
+      root.render(
+        <AuthProvider>
+          <App />
+        </AuthProvider>,
+      );
+    });
+
+    // No await/tick: the welcome must be in the document from the first commit.
+    const host = document.querySelector('[data-view="ask"]');
+    expect(host).not.toBeNull();
+    expect(host?.hasAttribute('hidden')).toBe(false);
+    expect(document.body.textContent).toContain('show their work');
+    const composer = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Ask Meridian a question"]',
+    );
+    expect(composer).not.toBeNull();
+    expect(composer?.placeholder).toBe('Ask anything about your corpus…');
+    expect(host?.contains(composer)).toBe(true);
+  });
 });
 
 /* -------------------------------------------------------------------------- */

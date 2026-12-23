@@ -45,8 +45,6 @@ import {
   SCRIM_FADE,
   SPRING_GENTLE,
   SPRING_SNAPPY,
-  STAGGER_CONTAINER,
-  STAGGER_ITEM,
 } from '../../core/motion';
 import { StatusBadge, type StatusTone } from './StatusBadge';
 
@@ -1130,14 +1128,9 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
         id="meridian-main"
         className="relative z-10 mx-auto w-full max-w-shell flex-1 px-4 pb-[var(--dock-clearance)] pt-24 sm:px-6 sm:pt-28 lg:px-8"
       >
-        <motion.div
-          variants={STAGGER_CONTAINER}
-          initial="initial"
-          animate="animate"
-          className="flex flex-col gap-6"
-        >
-          <motion.div variants={STAGGER_ITEM}>{children}</motion.div>
-        </motion.div>
+        {/* Plain wrapper: view content must paint immediately. A stagger
+            variant here started every view (Ask included) at opacity 0. */}
+        <div className="flex flex-col gap-6">{children}</div>
       </main>
 
       {/* fade behind the dock */}

@@ -678,7 +678,10 @@ describe('App assembly', () => {
       'lazy settings view',
     );
     expect(document.querySelector('[data-view="settings"]')).not.toBeNull();
-    expect(document.querySelector('[aria-label="Ask Meridian a question"]')).toBeNull();
+    // Ask stays mounted (thread/stream survive navigation) but parked hidden.
+    const parkedComposer = document.querySelector('[aria-label="Ask Meridian a question"]');
+    expect(parkedComposer).not.toBeNull();
+    expect(parkedComposer?.closest('[data-view="ask"]')?.hasAttribute('hidden')).toBe(true);
 
     await click(document.querySelector('[aria-label="Vault"]'));
     await waitFor(

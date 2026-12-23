@@ -695,12 +695,7 @@ function Hero({
   disabled: boolean;
 }) {
   return (
-    <motion.div
-      variants={STAGGER_CONTAINER}
-      initial="initial"
-      animate="animate"
-      className="relative isolate mx-auto flex w-full max-w-3xl flex-col items-center gap-7 pt-2 sm:gap-8 sm:pt-10"
-    >
+    <div className="relative isolate mx-auto flex w-full max-w-3xl flex-col items-center gap-7 pt-2 sm:gap-8 sm:pt-10">
       {/* Ambient light pools — purely decorative, drift slowly behind the hero.
           The wrapper is masked so the blurred pools dissolve before the box
           edge instead of showing a straight rectangular cut. */}
@@ -728,7 +723,7 @@ function Hero({
         />
       </div>
 
-      <motion.div variants={STAGGER_ITEM} className="flex flex-col items-center gap-3 text-center">
+      <div className="flex flex-col items-center gap-3 text-center">
         <h1 className="max-w-2xl text-balance text-[clamp(1.9rem,4.2vw,3rem)] font-semibold leading-[1.06] tracking-[-0.045em] text-ink">
           Answers that{' '}
           <span className="bg-gradient-to-r from-accent to-accent/60 bg-clip-text text-transparent">
@@ -741,13 +736,11 @@ function Hero({
           Meridian retrieves, re-reads and verifies before it answers. Open any citation to inspect
           the exact chunk it came from.
         </p>
-      </motion.div>
+      </div>
 
-      <motion.div variants={STAGGER_ITEM} className="w-full">
-        {composer}
-      </motion.div>
+      <div className="w-full">{composer}</div>
 
-      <motion.div variants={STAGGER_ITEM} className="grid w-full gap-2 sm:grid-cols-3">
+      <div className="grid w-full gap-2 sm:grid-cols-3">
         {SAMPLE_PROMPTS.map((prompt) => (
           <SpotlightCard
             key={prompt.id}
@@ -769,8 +762,8 @@ function Hero({
             </span>
           </SpotlightCard>
         ))}
-      </motion.div>
-    </motion.div>
+      </div>
+    </div>
   );
 }
 
