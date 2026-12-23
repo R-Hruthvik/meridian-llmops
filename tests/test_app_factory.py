@@ -3,6 +3,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from packages.core.settings import Settings
@@ -104,6 +105,19 @@ def test_api_module_preserves_route_and_state_exports():
     )
 
     assert all(hasattr(app_module, name) for name in expected)
+
+
+def test_mount_web_serves_index_from_configured_dist(monkeypatch, tmp_path):
+    assert app_module.web_dist == Path(__file__).resolve().parents[1] / "web" / "dist"
+    (tmp_path / "index.html").write_text("<html>web index</html>")
+    monkeypatch.setattr(app_module, "web_dist", tmp_path)
+    application = FastAPI()
+
+    app_module.mount_web(application)
+
+    response = TestClient(application).get("/")
+    assert response.status_code == 200
+    assert "web index" in response.text
 
 
 def test_default_service_cache_can_be_reset_through_api_compatibility_name(monkeypatch):

@@ -539,7 +539,7 @@ async def _startup(application: FastAPI, settings) -> None:
 
 
 # Mount Web UI frontend if built
-web_dist = Path(__file__).parents[2] / "web" / "dist"
+web_dist = Path(__file__).parents[3] / "web" / "dist"
 
 
 def mount_web(app: FastAPI) -> None:
