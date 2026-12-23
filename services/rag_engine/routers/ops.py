@@ -6,11 +6,15 @@ so the test suite's monkeypatches on ``routers.api`` keep taking effect.
 """
 
 import asyncio
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel
 
+from packages.core.config import get_settings
 from packages.core.models import IndexStatusResponse
 from services.ingestion.manifest import check_consistency
+from services.ingestion.storage import get_default_storage_root
 from services.rag_engine.deps import require_admin, require_user
 from services.rag_engine.index_inspector import build_index_status
 from services.rag_engine.routers._state import (
@@ -23,6 +27,22 @@ from services.rag_engine.routers._state import (
 
 router = APIRouter()
 
+
+class StorageLayout(BaseModel):
+    """Where ingested artifacts live, and how the vector store is running."""
+
+    vector_backend: str
+    qdrant_path: str | None = None
+    payload_indexes: bool
+    root: str
+    directories: dict[str, str]
+
+
+class OpsIndexStatus(IndexStatusResponse):
+    """Index status plus the storage layout the Ops surface reports."""
+
+    storage: StorageLayout | None = None
+
 # Resolve shared services through the aggregation module at call time so tests
 # that rebind ``routers.api.<name>`` are honoured.
 vector_store = vector_store_ref
@@ -30,6 +50,34 @@ graph_store = graph_store_ref
 ingestion_pipeline = ingestion_pipeline_ref
 retriever = retriever_ref
 tracer = tracer_ref
+
+
+def _storage_layout() -> StorageLayout | None:
+    """Reads the storage layout and vector backend from the live wiring.
+
+    Embedded Qdrant (``qdrant_local``) ignores payload indexes, so the mode has
+    to be visible where operators look. Never raises: Ops must keep answering.
+    """
+    try:
+        settings = get_settings()
+        storage = getattr(ingestion_pipeline, "storage", None)
+        root = Path(getattr(storage, "root_dir", None) or get_default_storage_root())
+        directories = {
+            "documents": Path(getattr(storage, "docs_dir", root / "documents")),
+            "metadata": Path(getattr(storage, "meta_dir", root / "metadata")),
+            "chunks": Path(getattr(storage, "chunks_dir", root / "chunks")),
+            "originals": Path(getattr(storage, "originals_dir", root / "originals")),
+        }
+        embedded = settings.vector_backend == "qdrant_local"
+        return StorageLayout(
+            vector_backend=settings.vector_backend,
+            qdrant_path=settings.qdrant_local_path if embedded else None,
+            payload_indexes=not embedded,
+            root=str(root),
+            directories={name: str(path) for name, path in directories.items()},
+        )
+    except Exception:  # noqa: BLE001 - storage detail must never break Ops
+        return None
 
 
 def _graph_status() -> str:
@@ -101,7 +149,7 @@ async def get_metrics(tenant_id: str = Depends(require_admin)):
     return tracer.get_tenant_metrics(tenant_id)
 
 
-@router.get("/v1/index/status", response_model=IndexStatusResponse)
+@router.get("/v1/index/status", response_model=OpsIndexStatus)
 async def get_index_status(tenant_id: str = Depends(require_admin)):
     """Inspects the live index and storage state behind every subsystem.
 
@@ -112,12 +160,13 @@ async def get_index_status(tenant_id: str = Depends(require_admin)):
     from packages.core.db import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
-        return await build_index_status(
+        status = await build_index_status(
             vector_store=vector_store,
             graph_store=graph_store,
             retriever=retriever,
             db=db,
         )
+    return OpsIndexStatus(**status.model_dump(), storage=_storage_layout())
 
 
 @router.post("/v1/reindex")
