@@ -16,6 +16,7 @@ from packages.core.models import Entity, SearchResult, default_retrieval_top_k
 from packages.core.settings import get_settings
 from services.gateway.client import LiteLLMClient
 from services.ingestion.graph_store import KnowledgeGraphStore
+from services.rag_engine.agent.reformulator import deterministic_reformulate
 from services.rag_engine.agent.refusal import SafeRefusalGenerator
 from services.rag_engine.agent.state import RagAgentState
 from services.rag_engine.generation.prompt import build_prompt
@@ -670,9 +671,11 @@ def build_rag_agent_graph(
             reformulate_fn or mode == "llm" or llm_available
         )
         next_top_k = state.get("retry_top_k", top_k)
+        retry_warnings = list(state.get("retry_warnings") or [])
+        llm_reformulation_failed = bool(state.get("llm_reformulation_failed"))
         if not use_llm_reformulation:
             next_top_k = _retry_top_k(top_k, next_top_k)
-        if use_llm_reformulation:
+        if use_llm_reformulation and not llm_reformulation_failed:
             try:
                 if reformulate_fn:
                     value = reformulate_fn(query, llm_client=client, llm_config=cfg)
@@ -681,12 +684,22 @@ def build_rag_agent_graph(
                 else:
                     rewritten = await _rewrite_query(query, client, cfg)
             except Exception as exc:  # noqa: BLE001 - a failed rewrite falls back to broader retrieval.
-                logger.warning(
-                    "Query reformulation failed (%s); retrying with broader retrieval",
-                    type(exc).__name__,
+                warning = (
+                    f"Query reformulation failed ({type(exc).__name__}); "
+                    "used deterministic fallback"
                 )
-                rewritten = query
+                logger.warning("%s; retrying with broader retrieval", warning)
+                retry_warnings.append(warning)
+                llm_reformulation_failed = True
+                rewritten = _guard_reformulated_query(
+                    query, deterministic_reformulate(query)
+                )
                 next_top_k = _retry_top_k(top_k, next_top_k)
+        elif llm_reformulation_failed:
+            # Never retry the same failing LLM reformulation call; reuse the
+            # deterministic relaxation for every later cycle.
+            rewritten = _guard_reformulated_query(query, deterministic_reformulate(query))
+            next_top_k = _retry_top_k(top_k, next_top_k)
         else:
             rewritten = query
         rewritten = str(rewritten).strip() or query
@@ -696,6 +709,8 @@ def build_rag_agent_graph(
         return {
             "current_search_query": rewritten,
             "retry_top_k": next_top_k,
+            "retry_warnings": retry_warnings,
+            "llm_reformulation_failed": llm_reformulation_failed,
             "debug": debug,
         }
 

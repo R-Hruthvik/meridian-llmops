@@ -11,6 +11,7 @@ from services.rag_engine.agent.graph import (
     _retry_top_k,
     build_rag_agent_graph,
 )
+from services.rag_engine.agent.reformulator import deterministic_reformulate
 from services.rag_engine.retrieval.hybrid import HybridRetriever, RankedChunk, RetrievalResult
 from services.rag_engine.verification import VerificationResult
 from tests.fakes import FakeEmbedder, FakeLLM, make_vector_store
@@ -580,3 +581,89 @@ async def test_three_cycle_run_caps_top_k_and_dedupes_chunk_ids():
     chunk_ids = [chunk.chunk_id for chunk in result["retrieved_chunks"]]
     assert len(chunk_ids) == 10
     assert len(chunk_ids) == len(set(chunk_ids))
+
+
+def test_deterministic_reformulate_strips_question_and_stopwords():
+    assert (
+        deterministic_reformulate("What does Qdrant store and who founded it?")
+        == "Qdrant store founded"
+    )
+    assert (
+        deterministic_reformulate("How many employees does the company have?")
+        == "many employees company"
+    )
+    assert (
+        deterministic_reformulate("What is Qdrant? Who founded it?") == "Qdrant founded"
+    )
+    assert (
+        deterministic_reformulate("How does gpt-4o-mini handle error 503?")
+        == "gpt-4o-mini handle error 503"
+    )
+    assert deterministic_reformulate("Qdrant Qdrant store?") == "Qdrant store"
+    assert deterministic_reformulate("") == ""
+    assert deterministic_reformulate("What is the?") == ""
+
+
+@pytest.mark.asyncio
+async def test_failed_reformulation_falls_back_deterministically_once():
+    weak = Chunk(id="c-weak", document_id="d", text="An unrelated operations note.")
+    strong = Chunk(id="c-strong", document_id="d", text="Qdrant stores vectors.")
+
+    class FlakyRetriever:
+        def __init__(self):
+            self.calls = 0
+            self.queries: list[str] = []
+
+        def retrieve(self, query, top_k=5, tenant_id="default", debug=False, **kwargs):
+            self.calls += 1
+            self.queries.append(query)
+            chunk = weak if self.calls == 1 else strong
+            score = 0.1 if self.calls == 1 else 0.9
+            return RetrievalResult(
+                query,
+                top_k,
+                [RankedChunk(chunk, 1, {"dense": score, "bm25": 0.0, "final": score})],
+                timings_ms={"total": 1.0},
+            )
+
+    reformulate_calls = 0
+
+    def failing_reformulate(query, llm_client=None, llm_config=None):
+        nonlocal reformulate_calls
+        reformulate_calls += 1
+        raise ProviderError("fake", 503, "provider down")
+
+    retriever = FlakyRetriever()
+    client = FakeLLM(content="Qdrant stores vectors [1].")
+    graph = build_rag_agent_graph(
+        retriever,
+        KnowledgeGraphStore(in_memory=True),
+        llm_client=client,
+        reformulate_fn=failing_reformulate,
+    )
+    query = "What does the Qdrant vector database store for similarity search and indexing?"
+    result = await graph.ainvoke(
+        {
+            "query": query,
+            "current_search_query": query,
+            "retrieved_chunks": [],
+            "entities": [],
+            "draft_answer": "",
+            "cycle_count": 0,
+            "max_cycles": 3,
+            "is_refusal": False,
+            "tenant_id": "test",
+        },
+        config={"configurable": {"top_k": 5}},
+    )
+
+    # One failed LLM attempt; later cycles reuse the deterministic relaxation.
+    assert reformulate_calls == 1
+    assert result["llm_reformulation_failed"] is True
+    assert result["retry_warnings"] == [
+        "Query reformulation failed (ProviderError); used deterministic fallback"
+    ]
+    assert retriever.queries[0] == query
+    assert retriever.queries[1] == "Qdrant vector database store similarity search indexing"
+    assert result["cycle_count"] == 2
+    assert result["answer_status"] == "answered"
