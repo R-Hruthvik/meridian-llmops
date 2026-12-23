@@ -15,7 +15,7 @@ help:
 	  'reindex         Rebuild the configured Qdrant collection'
 
 setup:
-	uv sync --dev
+	uv sync --frozen --extra dev
 	npm --prefix web ci
 
 up:
