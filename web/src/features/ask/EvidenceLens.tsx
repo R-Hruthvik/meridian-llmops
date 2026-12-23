@@ -35,12 +35,15 @@ import {
   asNumber,
   buildRetrievePayload,
   DEFAULT_RETRIEVAL_OVERRIDES,
+  EMPTY_RETRIEVAL_PARAMS,
   isRecord,
   normalizeGuardrailResult,
+  normalizeRetrievalParams,
   normalizeSearchResults,
   RETRIEVAL_LIMITS,
   type EvidenceTab,
   type RetrievalOverrides,
+  type RetrievalParams,
 } from './types';
 
 /* -------------------------------------------------------------------------- */
@@ -479,12 +482,75 @@ function CitedEvidenceTab({
 interface LabState {
   status: 'idle' | 'loading' | 'done' | 'error';
   results: SearchResult[];
+  params: RetrievalParams;
   error: string | null;
   ms: number | null;
   timings: Record<string, number>;
 }
 
-const EMPTY_LAB: LabState = { status: 'idle', results: [], error: null, ms: null, timings: {} };
+const EMPTY_LAB: LabState = {
+  status: 'idle',
+  results: [],
+  params: EMPTY_RETRIEVAL_PARAMS,
+  error: null,
+  ms: null,
+  timings: {},
+};
+
+/** Params the backend reports on every Retrieve run, in display order. */
+const PARAM_ROWS: ReadonlyArray<{
+  key: keyof RetrievalParams;
+  label: string;
+  note?: string;
+}> = [
+  { key: 'top_k', label: 'top_k' },
+  { key: 'pool', label: 'pool' },
+  { key: 'rrf_k', label: 'rrf_k' },
+  { key: 'rerank', label: 'rerank' },
+  { key: 'review_penalty', label: 'review_penalty' },
+  { key: 'expand_adjacent', label: 'expand_adjacent' },
+  { key: 'adjacent_window', label: 'adjacent_window' },
+  { key: 'min_dense_score', label: 'min_dense_score', note: 'from settings · not applied here' },
+];
+
+function formatParamValue(value: number | boolean): string {
+  if (typeof value === 'boolean') return value ? 'on' : 'off';
+  return Number.isInteger(value) ? String(value) : value.toFixed(3);
+}
+
+/** Read-only echo of the parameters the backend actually used for a run. */
+function RetrievalParamsPanel({ params }: { params: RetrievalParams }) {
+  const rows = PARAM_ROWS.flatMap(({ key, label, note }) => {
+    const value = params[key];
+    return value === null ? [] : [{ key, label, note, value }];
+  });
+  if (rows.length === 0) return null;
+
+  return (
+    <div
+      data-testid="retrieval-params"
+      className="rounded-md border border-hairline bg-subtle/40 px-2.5 py-2"
+    >
+      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+        Effective params
+      </p>
+      <dl className="mt-1.5 flex flex-wrap gap-1">
+        {rows.map(({ key, label, note, value }) => (
+          <div
+            key={key}
+            className="inline-flex items-baseline gap-1 rounded-[5px] border border-hairline bg-elevated px-1.5 py-[2px]"
+          >
+            <dt className="font-mono text-[9.5px] text-ink-faint">{label}</dt>
+            <dd className="font-mono text-[9.5px] font-semibold text-ink">
+              {formatParamValue(value)}
+            </dd>
+            {note ? <span className="text-[9px] text-ink-faint">({note})</span> : null}
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
 
 function extractTimings(raw: unknown): Record<string, number> {
   if (!isRecord(raw)) return {};
@@ -535,6 +601,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
       setState({
         status: 'done',
         results: normalizeSearchResults(raw),
+        params: normalizeRetrievalParams(isRecord(raw) ? raw.params : null),
         error: null,
         ms: Math.round(performance.now() - startedAt),
         timings: extractTimings(raw),
@@ -692,28 +759,31 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
       ) : null}
 
       {state.status === 'done' ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge
-            tone={state.results.length > 0 ? 'ok' : 'warn'}
-            size="sm"
-            label={`${state.results.length} chunks`}
-          />
-          {state.ms !== null ? (
-            <span className="tabular text-[10px] text-ink-muted">{state.ms}ms round trip</span>
-          ) : null}
-          {methodCounts.map(([method, count]) => (
-            <span
-              key={method}
-              className="rounded-pill border border-hairline bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] uppercase text-ink-muted"
-            >
-              {method} {count}
-            </span>
-          ))}
-          {Object.entries(state.timings).map(([key, value]) => (
-            <span key={key} className="rounded-pill bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted">
-              {key} {value}ms
-            </span>
-          ))}
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusBadge
+              tone={state.results.length > 0 ? 'ok' : 'warn'}
+              size="sm"
+              label={`${state.results.length} chunks`}
+            />
+            {state.ms !== null ? (
+              <span className="tabular text-[10px] text-ink-muted">{state.ms}ms round trip</span>
+            ) : null}
+            {methodCounts.map(([method, count]) => (
+              <span
+                key={method}
+                className="rounded-pill border border-hairline bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] uppercase text-ink-muted"
+              >
+                {method} {count}
+              </span>
+            ))}
+            {Object.entries(state.timings).map(([key, value]) => (
+              <span key={key} className="rounded-pill bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted">
+                {key} {value}ms
+              </span>
+            ))}
+          </div>
+          <RetrievalParamsPanel params={state.params} />
         </div>
       ) : null}
 
