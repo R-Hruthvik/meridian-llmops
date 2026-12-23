@@ -6,18 +6,20 @@ from pathlib import Path
 
 # Set test environment variables so Settings picks them up before any imports
 # that call get_settings(). These must be set before the first import of
-# modules that use Settings.
-os.environ.setdefault("API_KEY_SECRET", "meridian-test-secret-key-2026")
-os.environ.setdefault("ADMIN_API_KEY", "meridian-test-admin-key-2026")
-os.environ.setdefault("LITELLM_MASTER_KEY", "sk-test-litellm-key")
+# modules that use Settings. Assign directly (not setdefault): the deepeval
+# pytest plugin loads the repo .env first, and ambient values must not leak in.
+os.environ["API_KEY_SECRET"] = "meridian-test-secret-key-2026"
+os.environ["ADMIN_API_KEY"] = "meridian-test-admin-key-2026"
+os.environ["LITELLM_MASTER_KEY"] = "sk-test-litellm-key"
+# Kept ambient on purpose: integration tests connect to a live Neo4j.
 os.environ.setdefault("NEO4J_PASSWORD", "test-neo4j-password")
-os.environ.setdefault("APP_ENV", "testing")
-os.environ.setdefault("ALLOW_PRIVATE_PROVIDER_URLS", "false")
-os.environ.setdefault("API_KEY", "")
+os.environ["APP_ENV"] = "testing"
+os.environ["ALLOW_PRIVATE_PROVIDER_URLS"] = "false"
+os.environ["API_KEY"] = ""
 os.environ["API_KEYS"] = ""
-os.environ.setdefault("BASE_URL", "")
-os.environ.setdefault("MODEL", "")
-os.environ.setdefault("PROVIDER", "")
+os.environ["BASE_URL"] = ""
+os.environ["MODEL"] = ""
+os.environ["PROVIDER"] = ""
 os.environ["VECTOR_BACKEND"] = "qdrant_local"
 os.environ["QDRANT_LOCAL_PATH"] = ":memory:"
 

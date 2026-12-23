@@ -231,3 +231,31 @@ def test_legacy_document_path_still_chunks():
 
 def test_chunker_version_constant():
     assert CHUNKER_VERSION
+
+
+def test_format_budgets_do_not_leak_between_documents():
+    """One PDF ingest must not change the budgets used by a later MD ingest."""
+    chunker = TokenAwareChunker()
+    pdf = ParsedDocument(
+        title="PDF",
+        format=DocumentFormat.PDF,
+        blocks=[Block(kind="paragraph", text=" ".join(f"pdf{index}" for index in range(200)))],
+    )
+    chunker.chunk_document(pdf, doc_id="pdf-doc", source="a.pdf", source_format="pdf")
+    assert chunker.target_tokens == 350
+    assert chunker.max_tokens == 450
+    assert chunker.overlap_tokens == 50
+    assert chunker.source_format == "default"
+
+    md = ParsedDocument(
+        title="MD",
+        format=DocumentFormat.MARKDOWN,
+        blocks=[
+            Block(kind="paragraph", text=" ".join(f"md{index}" for index in range(200))),
+            Block(kind="paragraph", text=" ".join(f"md{index}" for index in range(200, 400))),
+        ],
+    )
+    chunks = chunker.chunk_document(md, doc_id="md-doc", source="a.md", source_format="md")
+    # MD target is 350 tokens, so the two 200-token paragraphs split into two chunks.
+    # Inheriting the PDF budget (400) would merge them into one.
+    assert len(chunks) == 2
