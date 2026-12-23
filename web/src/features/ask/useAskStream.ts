@@ -338,7 +338,19 @@ export function useAskStream(): UseAskStreamResult {
         if (TERMINAL_EVENTS.has(name)) {
           if (stream.errorMessage !== null) return;
           flush();
-          adopt(data);
+          if (!adopt(data)) {
+            const message = 'Terminal frame carried no answer envelope.';
+            stream.errorMessage = message;
+            patch(assistantId, (current) => ({
+              ...current,
+              status: 'error',
+              error: message,
+              pipeline: current.pipeline.map((stage) =>
+                stage.status === 'active' ? { ...stage, status: 'failed' } : stage,
+              ),
+            }));
+            return;
+          }
           setStages(completePipeline);
           finish('complete');
           return;
@@ -465,7 +477,24 @@ export function useAskStream(): UseAskStreamResult {
           return;
         }
 
-        if (stream.response || stream.sawToken) {
+        // Tokens arrived but the stream closed without a terminal envelope: the
+        // answer is truncated, not complete. Keep the partial text and say so.
+        if (stream.sawToken && !stream.response) {
+          patch(assistantId, (current) => ({
+            ...current,
+            pipeline: current.pipeline.map((stage) =>
+              stage.status === 'active' ? { ...stage, status: 'failed' } : stage,
+            ),
+          }));
+          finish('error', {
+            error: stream.failure
+              ? `Stream interrupted: ${stream.failure.message}`
+              : 'The answer stream ended early. The partial answer above is incomplete.',
+          });
+          return;
+        }
+
+        if (stream.response) {
           finish('complete');
           return;
         }
