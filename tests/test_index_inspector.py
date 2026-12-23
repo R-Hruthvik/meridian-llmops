@@ -47,7 +47,7 @@ def test_index_status_reports_every_section_when_backends_are_down(client):
     assert response.status_code == 200
     body = response.json()
 
-    assert set(body) == {"vector", "graph", "lexical", "relational", "backends"}
+    assert set(body) == {"vector", "graph", "lexical", "relational", "backends", "storage"}
     for section in ("vector", "graph", "lexical", "relational"):
         assert isinstance(body[section], dict), f"{section} section missing"
 
@@ -56,6 +56,17 @@ def test_index_status_reports_every_section_when_backends_are_down(client):
         assert isinstance(backend["reachable"], bool)
         assert isinstance(backend["is_fallback"], bool)
         assert backend["detail"]
+
+    # Storage layout is additive and honest: embedded Qdrant means no payload indexes.
+    storage = body["storage"]
+    assert storage["vector_backend"] in {"qdrant", "qdrant_local"}
+    assert storage["payload_indexes"] is (storage["vector_backend"] != "qdrant_local")
+    assert set(storage["directories"]) == {"documents", "metadata", "chunks", "originals"}
+    assert storage["root"]
+    if storage["vector_backend"] == "qdrant_local":
+        assert storage["qdrant_path"]
+    else:
+        assert storage["qdrant_path"] is None
 
 
 def test_index_status_requires_api_key(client):
