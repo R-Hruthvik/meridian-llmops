@@ -309,7 +309,7 @@ class HybridRetriever:
         _window = max(_window, 1)
         pool = self.pool_size(top_k)
         # None follows the configured reranker; False disables it for this call.
-        rerank_enabled = self.reranker is not None and rerank is not False
+        reranker = self.reranker if rerank is not False else None
         timings: dict[str, float] = {
             name: 0.0 for name in ("embed", "dense", "bm25", "fusion", "rerank")
         }
@@ -371,11 +371,11 @@ class HybridRetriever:
             }
             candidates.append((chunk, scores))
 
-        if rerank_enabled and candidates:
+        if reranker is not None and candidates:
             stage = time.perf_counter()
             rerank_candidates = candidates[: max(20, 2 * top_k)]
             with self._span("rerank", tenant_id=tenant_id):
-                reranked = self.reranker.rerank(
+                reranked = reranker.rerank(
                     query=query,
                     chunks=[chunk for chunk, _ in rerank_candidates],
                     top_k=max(top_k, 1),
@@ -457,7 +457,7 @@ class HybridRetriever:
             "top_k": top_k,
             "pool": pool,
             "rrf_k": self.rrf_k,
-            "rerank": rerank_enabled,
+            "rerank": reranker is not None,
             "review_penalty": FLAGGED_CHUNK_PENALTY,
             "expand_adjacent": _expand,
             "adjacent_window": _window if _expand else 0,
