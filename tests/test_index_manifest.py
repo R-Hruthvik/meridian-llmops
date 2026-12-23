@@ -266,13 +266,15 @@ def test_resume_rejects_replacement_points_with_same_count(tmp_path, monkeypatch
     with closing(QdrantClient(":memory:")) as client:
         interrupted_rebuild(storage, client, monkeypatch)
         client.delete(
-            settings().qdrant_collection, PointIdsList(points=[point_id("c0")]), wait=True
+            settings().qdrant_collection,
+            PointIdsList(points=[point_id("c0", "team")]),
+            wait=True,
         )
         client.upsert(
             settings().qdrant_collection,
             points=[
                 PointStruct(
-                    id=point_id("unrelated"),
+                    id=point_id("unrelated", "team"),
                     vector=[1.0] + [0.0] * 7,
                     payload={"text": "unrelated"},
                 ),
