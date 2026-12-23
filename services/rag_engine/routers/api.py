@@ -464,6 +464,7 @@ def _build_services(settings) -> dict[str, Any]:
         vector_store=vector,
         graph_store=graph,
         max_upload_bytes=settings.max_upload_mb * 1024 * 1024,
+        graph_extraction_enabled=settings.graph_enabled or settings.graph_context_enabled,
     )
     trace = LangfuseTracer()
     retrieval = HybridRetriever(embedder=None, vector_store=vector, tracer=trace)

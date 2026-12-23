@@ -621,3 +621,19 @@ class KnowledgeGraphStore:
     @property
     def is_fallback(self) -> bool:
         return self._neo4j_fallback or not self._neo4j_available and not self.in_memory
+
+    @property
+    def backend_status(self) -> str:
+        """Coarse backend state for health reporting.
+
+        ``disabled`` means the graph backend was not requested, so it must not
+        be reported as an outage. ``fallback``/``degraded`` mean it was
+        requested but is not serving from Neo4j.
+        """
+        if self._neo4j_available:
+            return "ok"
+        if self._neo4j_fallback:
+            return "fallback"
+        if self.in_memory:
+            return "disabled"
+        return "degraded"
