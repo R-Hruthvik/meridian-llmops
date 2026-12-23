@@ -1,5 +1,6 @@
 """Qdrant persistence, isolation, and failure contracts use the real local engine."""
 
+import logging
 import uuid
 from contextlib import closing
 from unittest.mock import Mock
@@ -10,7 +11,7 @@ from qdrant_client import QdrantClient, models
 
 from packages.core.errors import IndexMismatchError, IndexReadError, IndexWriteError
 from packages.core.models import Chunk
-from services.ingestion.vector_store import QdrantChunkStore, point_id
+from services.ingestion.vector_store import RECREATE_ENV, QdrantChunkStore, point_id
 
 
 @pytest.fixture
@@ -78,13 +79,41 @@ def test_search_filters_and_delete_keep_other_tenants_and_documents(store):
         {"named": models.VectorParams(size=3, distance=models.Distance.COSINE)},
     ],
 )
-def test_existing_incompatible_collection_is_preserved(params):
+def test_existing_incompatible_collection_is_preserved(params, monkeypatch):
+    monkeypatch.delenv(RECREATE_ENV, raising=False)
     with closing(QdrantClient(":memory:")) as client:
         client.create_collection("chunks", vectors_config=params)
         store = QdrantChunkStore(client, "chunks", 3)
-        with pytest.raises(IndexMismatchError):
+        with pytest.raises(IndexMismatchError, match=RECREATE_ENV):
             store.ensure_collection()
         assert client.get_collection("chunks").config.params.vectors == params
+
+
+def test_incompatible_collection_is_recreated_only_with_explicit_opt_in(monkeypatch):
+    monkeypatch.setenv(RECREATE_ENV, "1")
+    with closing(QdrantClient(":memory:")) as client:
+        client.create_collection(
+            "chunks", vectors_config=models.VectorParams(size=4, distance=models.Distance.DOT)
+        )
+        client.upsert(
+            "chunks",
+            points=[models.PointStruct(id=1, vector=[1.0, 0.0, 0.0, 0.0], payload={"x": 1})],
+        )
+        store = QdrantChunkStore(client, "chunks", 3)
+        store.ensure_collection()
+        assert client.count("chunks").count == 0
+        vectors = client.get_collection("chunks").config.params.vectors
+        assert vectors.size == 3 and vectors.distance == models.Distance.COSINE
+
+
+def test_local_backend_warns_once_that_payload_indexes_are_ignored(caplog):
+    with closing(QdrantClient(":memory:")) as client:
+        store = QdrantChunkStore(client, "chunks", 3)
+        with caplog.at_level(logging.WARNING, logger="meridian.ingestion.vector_store"):
+            store.ensure_collection()
+            store.ensure_collection()
+    warnings = [r for r in caplog.records if "ignores payload indexes" in r.message]
+    assert len(warnings) == 1
 
 
 def test_payload_keyword_indexes_are_requested(store, monkeypatch):
@@ -110,7 +139,33 @@ def test_upsert_batches_waits_and_checks_document_counts(store, monkeypatch):
     assert [len(call.kwargs["points"]) for call in write.call_args_list] == [64, 64, 2]
     assert all(call.kwargs["wait"] for call in write.call_args_list)
     with pytest.raises(IndexWriteError, match="count mismatch"):
-        store.upsert_chunks(chunks[:1], [[1.0, 0.0, 0.0]])
+        store.upsert_chunks(
+            [chunk("other-0", document="other")],
+            [[1.0, 0.0, 0.0]],
+            document_counts={("default", "other"): 2},
+        )
+
+
+def test_reingest_purges_stale_chunks_of_the_document(store):
+    store.upsert_chunks(
+        [chunk("old-0"), chunk("old-1", filename="old.pdf")], [[1.0, 0.0, 0.0]] * 2
+    )
+    store.upsert_chunks([chunk("new-0")], [[1.0, 0.0, 0.0]])
+    assert {c.id for c in store.get_all_chunks()} == {"new-0"}
+    assert store.count() == 1
+
+
+@pytest.mark.parametrize("field", ["chunk_id", "filename"])
+def test_upsert_verifies_stored_chunk_ids_and_payloads(store, monkeypatch, field):
+    write = store.client.upsert
+
+    def corrupt(*args, **kwargs):
+        kwargs["points"][0].payload[field] = "corrupted"
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(store.client, "upsert", corrupt)
+    with pytest.raises(IndexWriteError, match="mismatch"):
+        store.upsert_chunks([chunk()], [[1.0, 0.0, 0.0]])
 
 
 @pytest.mark.parametrize("failure", ["exception", "acknowledged", "missing"])
@@ -130,7 +185,7 @@ def test_failed_or_incomplete_upsert_never_reports_success(store, monkeypatch, f
     monkeypatch.setattr(store.client, "upsert", broken_write)
     with pytest.raises(
         IndexWriteError,
-        match=("upstream unavailable" if failure == "exception" else "complete|count mismatch"),
+        match=("upstream unavailable" if failure == "exception" else "complete|mismatch"),
     ):
         store.upsert_chunks([chunk()], [[1.0, 0.0, 0.0]])
 

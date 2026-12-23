@@ -1,19 +1,30 @@
 """Qdrant chunk persistence with explicit dependencies and no alternate backend."""
 
+import logging
+import os
 import uuid
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 from qdrant_client import QdrantClient, models
+from qdrant_client.local.qdrant_local import QdrantLocal
 
 from packages.core.errors import IndexMismatchError, IndexReadError, IndexWriteError
 from packages.core.models import Chunk
 
+logger = logging.getLogger("meridian.ingestion.vector_store")
+
 # Stable across deployments: changing this value requires rebuilding the index.
 POINT_NAMESPACE = uuid.UUID("67adac87-77a1-5d8d-901c-b99471d49131")
+
+# Recreating a collection drops every stored vector, so it is opt-in only.
+RECREATE_ENV = "MERIDIAN_QDRANT_ALLOW_RECREATE"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+# Fields that identify a point; a count alone cannot prove they are correct.
+_PAYLOAD_IDENTITY = ("chunk_id", "document_id", "tenant_id", "filename")
 
 
 def point_id(chunk_id: str) -> str:
@@ -33,6 +44,7 @@ class QdrantChunkStore:
         self.client = client
         self.collection_name = collection_name
         self.dim = dim
+        self._local_index_warning_emitted = False
 
     def _check_schema(self, collection: models.CollectionInfo) -> None:
         vectors = collection.config.params.vectors
@@ -46,19 +58,44 @@ class QdrantChunkStore:
                 f"of dimension {self.dim}; found {vectors}. Run scripts/reindex.py."
             )
 
+    def _create_collection(self) -> None:
+        created = self.client.create_collection(
+            self.collection_name,
+            vectors_config=models.VectorParams(size=self.dim, distance=models.Distance.COSINE),
+        )
+        if not created:
+            raise IndexWriteError(f"Qdrant did not create {self.collection_name!r}")
+
     def ensure_collection(self) -> None:
         try:
             if not self.client.collection_exists(self.collection_name):
-                created = self.client.create_collection(
-                    self.collection_name,
-                    vectors_config=models.VectorParams(
-                        size=self.dim, distance=models.Distance.COSINE
-                    ),
-                )
-                if not created:
-                    raise IndexWriteError(f"Qdrant did not create {self.collection_name!r}")
+                self._create_collection()
             collection = self.client.get_collection(self.collection_name)
-            self._check_schema(collection)
+            try:
+                self._check_schema(collection)
+            except IndexMismatchError as error:
+                if os.environ.get(RECREATE_ENV, "").strip().lower() not in _TRUTHY:
+                    raise IndexMismatchError(
+                        f"{error} Refusing to recreate a collection that may hold vectors. "
+                        f"Set {RECREATE_ENV}=1 only if dropping them is intended."
+                    ) from error
+                logger.warning(
+                    "Dropping Qdrant collection %r because it is incompatible; %s allows it",
+                    self.collection_name,
+                    RECREATE_ENV,
+                )
+                self.client.delete_collection(self.collection_name)
+                self._create_collection()
+                collection = self.client.get_collection(self.collection_name)
+                self._check_schema(collection)
+            if isinstance(
+                getattr(self.client, "_client", None), QdrantLocal
+            ) and not self._local_index_warning_emitted:
+                logger.warning(
+                    "Embedded Qdrant (qdrant_local) ignores payload indexes; "
+                    "filters still work but scan every point"
+                )
+                self._local_index_warning_emitted = True
             for field in ("document_id", "tenant_id", "filename"):
                 schema = collection.payload_schema.get(field)
                 if schema is not None:
@@ -126,10 +163,13 @@ class QdrantChunkStore:
         *,
         document_counts: Mapping[tuple[str, str], int] | None = None,
     ) -> int:
-        """Write complete documents and verify counts per tenant/document.
+        """Write complete documents and verify their stored points.
 
-        Reindex writes resumable batches and supplies cumulative document_counts
-        for the prefix already committed. Normal ingestion supplies whole documents.
+        Whole-document writes (no ``document_counts``) replace each document:
+        stale points from a previous ingest are removed after the new points are
+        written, so a re-ingest cannot leave old chunks behind. Reindex writes
+        resumable batches and supplies cumulative document_counts for the prefix
+        already committed, so it never reconciles a whole document.
         """
         if not chunks:
             if len(vectors):
@@ -139,9 +179,10 @@ class QdrantChunkStore:
             matrix = np.asarray(vectors, dtype=np.float32)
             if matrix.shape != (len(chunks), self.dim) or not np.isfinite(matrix).all():
                 raise ValueError(f"Expected {len(chunks)} finite vectors of dimension {self.dim}")
-            counts = Counter(
-                (str(c.metadata.get("tenant_id", "default")), c.document_id) for c in chunks
-            )
+            expected: dict[tuple[str, str], dict[str, Chunk]] = defaultdict(dict)
+            for chunk in chunks:
+                tenant = str(chunk.metadata.get("tenant_id", "default"))
+                expected[(tenant, chunk.document_id)][chunk.id] = chunk
             for start in range(0, len(chunks), 64):
                 points = [
                     models.PointStruct(
@@ -155,20 +196,69 @@ class QdrantChunkStore:
                     collection_name=self.collection_name, points=points, wait=True
                 )
                 self._require_completed(result)
-            for (tenant, document), expected in counts.items():
-                if document_counts is not None:
-                    expected = document_counts[(tenant, document)]
-                actual = self.count(tenant_id=tenant, document_id=document)
-                if actual != expected:
-                    raise IndexWriteError(
-                        f"Qdrant document {document!r} count mismatch: "
-                        f"expected {expected}, found {actual}"
+            for (tenant, document), expected_chunks in expected.items():
+                if document_counts is None:
+                    records = self._records(self._filter(tenant, document))
+                    expected_points = {point_id(chunk_id) for chunk_id in expected_chunks}
+                    stale = [record.id for record in records if str(record.id) not in expected_points]
+                    if stale:
+                        result = self.client.delete(
+                            collection_name=self.collection_name,
+                            points_selector=models.PointIdsList(points=stale),
+                            wait=True,
+                        )
+                        self._require_completed(result)
+                        records = self._records(self._filter(tenant, document))
+                    stored = {str((r.payload or {}).get("chunk_id")): r.payload or {} for r in records}
+                    if set(stored) != set(expected_chunks):
+                        raise IndexWriteError(
+                            f"Qdrant document {document!r} chunk mismatch: "
+                            f"missing {sorted(set(expected_chunks) - set(stored))[:5]}, "
+                            f"unexpected {sorted(set(stored) - set(expected_chunks))[:5]}"
+                        )
+                else:
+                    expected_count = document_counts[(tenant, document)]
+                    actual = self.count(tenant_id=tenant, document_id=document)
+                    if actual != expected_count:
+                        raise IndexWriteError(
+                            f"Qdrant document {document!r} count mismatch: "
+                            f"expected {expected_count}, found {actual}"
+                        )
+                    records = self.client.retrieve(
+                        self.collection_name,
+                        ids=[point_id(chunk_id) for chunk_id in expected_chunks],
+                        with_payload=True,
+                        with_vectors=False,
                     )
+                    stored = {
+                        str((record.payload or {}).get("chunk_id")): record.payload or {}
+                        for record in records
+                    }
+                    if set(stored) != set(expected_chunks):
+                        raise IndexWriteError(
+                            f"Qdrant document {document!r} is missing written chunks: "
+                            f"{sorted(set(expected_chunks) - set(stored))[:5]}"
+                        )
+                self._verify_payloads(document, expected_chunks, stored)
             return len(chunks)
         except IndexWriteError:
             raise
         except Exception as error:
             raise IndexWriteError(f"Qdrant upsert failed: {error}") from error
+
+    @staticmethod
+    def _verify_payloads(
+        document: str, expected_chunks: Mapping[str, Chunk], stored: Mapping[str, dict[str, Any]]
+    ) -> None:
+        for chunk_id, chunk in expected_chunks.items():
+            wanted = QdrantChunkStore._payload(chunk)
+            payload = stored.get(chunk_id, {})
+            for field in _PAYLOAD_IDENTITY:
+                if payload.get(field) != wanted[field]:
+                    raise IndexWriteError(
+                        f"Qdrant chunk {chunk_id!r} of {document!r} payload {field!r} mismatch: "
+                        f"expected {wanted[field]!r}, found {payload.get(field)!r}"
+                    )
 
     def search(
         self,
@@ -220,26 +310,32 @@ class QdrantChunkStore:
         except Exception as error:
             raise IndexWriteError(f"Qdrant delete failed: {error}") from error
 
+    def _records(self, scroll_filter: models.Filter) -> list[models.Record]:
+        records: list[models.Record] = []
+        offset = None
+        while True:
+            page, offset = self.client.scroll(
+                self.collection_name,
+                scroll_filter=scroll_filter,
+                limit=256,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            records.extend(page)
+            if offset is None:
+                return records
+
+    def _payloads(self, scroll_filter: models.Filter) -> list[dict[str, Any]]:
+        return [record.payload or {} for record in self._records(scroll_filter)]
+
     def get_all_chunks(self, tenant_id: str | None = None) -> list[Chunk]:
         """Read payloads for existing catalog callers; there is no process cache.
 
         ``tenant_id=None`` reads every tenant (startup hydration, lexical rebuild).
         """
-        chunks: list[Chunk] = []
-        offset = None
         try:
-            while True:
-                records, offset = self.client.scroll(
-                    self.collection_name,
-                    scroll_filter=self._filter(tenant_id),
-                    limit=256,
-                    offset=offset,
-                    with_payload=True,
-                    with_vectors=False,
-                )
-                chunks.extend(self._chunk(record.payload) for record in records)
-                if offset is None:
-                    return chunks
+            return [self._chunk(payload) for payload in self._payloads(self._filter(tenant_id))]
         except Exception as error:
             raise IndexReadError(f"Qdrant chunk read failed: {error}") from error
 
