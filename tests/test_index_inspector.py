@@ -73,6 +73,53 @@ def test_index_status_requires_api_key(client):
     assert client.get("/v1/index/status").status_code == 401
 
 
+def test_relational_presentation_omits_tables_no_active_path_writes():
+    """Dead relational tables must not be presented as an empty live database."""
+    from packages.core.models import RelationalIndexStatus, TableRowCount
+    from services.rag_engine.routers.ops import (
+        _LEGACY_RELATIONAL_TABLES,
+        _without_legacy_relational_tables,
+    )
+
+    relational = RelationalIndexStatus(
+        dialect="sqlite",
+        tables=[
+            *[TableRowCount(name=name, row_count=0) for name in sorted(_LEGACY_RELATIONAL_TABLES)],
+            TableRowCount(name="future_table", row_count=2),
+        ],
+        total_rows=2,
+        is_fallback=False,
+        detail="Read live from sqlite.",
+    )
+
+    presented = _without_legacy_relational_tables(relational)
+
+    assert [table.name for table in presented.tables] == ["future_table"]
+    assert presented.total_rows == 2
+    assert "not populated on the active ingest/query path" in presented.detail
+
+
+def test_relational_presentation_keeps_unreachable_detail(client):
+    """An unreachable store still reports unreachable, not legacy omission."""
+    from packages.core.models import RelationalIndexStatus
+    from services.rag_engine.routers.ops import _without_legacy_relational_tables
+
+    relational = RelationalIndexStatus(
+        dialect=None, tables=[], total_rows=0, is_fallback=True, detail="unreachable"
+    )
+
+    assert _without_legacy_relational_tables(relational) is relational
+
+
+def test_index_status_endpoint_omits_dead_relational_tables(client):
+    from services.rag_engine.routers.ops import _LEGACY_RELATIONAL_TABLES
+
+    body = client.get("/v1/index/status", headers=HEADERS).json()
+
+    presented = {table["name"] for table in body["relational"]["tables"]}
+    assert presented.isdisjoint(_LEGACY_RELATIONAL_TABLES)
+
+
 @pytest.mark.asyncio
 async def test_relational_row_counts_reflect_rows_written_by_the_test(db_session):
     """Row counts must come from SELECT COUNT(*), not a constant."""
