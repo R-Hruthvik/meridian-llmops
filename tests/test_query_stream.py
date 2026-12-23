@@ -6,6 +6,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from packages.core.errors import ProviderError
 from packages.core.models import Chunk, QueryRequest
 from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
@@ -630,3 +631,46 @@ async def test_stream_pump_error_emits_error_frame_and_terminates(monkeypatch):
     frames = await asyncio.wait_for(collect(), timeout=5)
     assert _event_names(frames)[-1] == "error"
     assert "screen exploded" in frames[-1]
+
+
+def test_stream_done_surfaces_reformulation_retry_warning(monkeypatch):
+    from services.rag_engine import app as app_module
+
+    weak = Chunk(id="c-weak-stream", document_id="d", text="An unrelated note.")
+    strong = Chunk(id="c-strong-stream", document_id="d", text="Qdrant stores vectors.")
+
+    class FlakyRetriever:
+        def __init__(self):
+            self.calls = 0
+
+        def retrieve(self, query, top_k=5, tenant_id="default", debug=False, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                ranked = [RankedChunk(weak, 1, {"dense": 0.1, "bm25": 0.0, "final": 0.1})]
+            else:
+                ranked = [RankedChunk(strong, 1, {"dense": 0.9, "bm25": 0.0, "final": 0.9})]
+            return RetrievalResult(query, top_k, ranked, timings_ms={"total": 1.0})
+
+    def failing_reformulate(query, llm_client=None, llm_config=None):
+        raise ProviderError("fake", 503, "provider down")
+
+    graph = build_rag_agent_graph(
+        FlakyRetriever(),
+        KnowledgeGraphStore(in_memory=True),
+        llm_client=FakeStreamingLLM(["Qdrant stores vectors [1]."]),
+        reformulate_fn=failing_reformulate,
+        verify_mode="citations",
+    )
+    monkeypatch.setattr(app_module, "agent_graph", graph)
+    query = "What does the Qdrant vector database store for similarity search and indexing?"
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/query/stream", headers=AUTH, json={"query": query, "top_k": 5}
+        )
+    assert response.status_code == 200
+    payload = _frames(response)[-1][1]
+    warning = "Query reformulation failed (ProviderError); used deterministic fallback"
+    assert payload["retry_warnings"] == [warning]
+    assert payload["degraded_reason"] == warning
+    assert payload["answer_status"] == "answered"
+    assert payload["cycle_count"] == 2

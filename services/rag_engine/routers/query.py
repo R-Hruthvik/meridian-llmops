@@ -412,6 +412,19 @@ def _sanitize_verification(
     return verification
 
 
+def _dedupe_search_results(chunks: list[SearchResult]) -> list[SearchResult]:
+    """Dedupe response chunks by chunk_id, preserving first occurrence."""
+    seen: set[str] = set()
+    unique: list[SearchResult] = []
+    for chunk in chunks:
+        if chunk.chunk_id:
+            if chunk.chunk_id in seen:
+                continue
+            seen.add(chunk.chunk_id)
+        unique.append(chunk)
+    return unique
+
+
 def _build_query_response(
     *,
     query: str,
@@ -432,7 +445,11 @@ def _build_query_response(
     if final_state.get("is_refusal", False):
         provider_value, model_value = None, None
     llm_served = bool(provider_value and model_value)
-    degraded_reason: str | None = final_state.get("generation_error")
+    retry_warnings = list(dict.fromkeys(final_state.get("retry_warnings") or []))
+    degraded_reason: str | None = final_state.get("generation_error") or (
+        "; ".join(retry_warnings) if retry_warnings else None
+    )
+    chunks_data = _dedupe_search_results(chunks_data)
     return QueryResponse(
         query=query,
         answer=final_answer,
@@ -450,6 +467,7 @@ def _build_query_response(
             fresh=llm_served,
         ),
         degraded_reason=degraded_reason,
+        retry_warnings=retry_warnings,
         answer_status=final_state.get("answer_status", "answered"),
         verification=verification,
         debug=final_state.get("debug", {}),
@@ -520,6 +538,8 @@ async def query_endpoint(
                 "serving_model": None,
                 "usage": None,
                 "debug": {},
+                "retry_warnings": [],
+                "llm_reformulation_failed": False,
                 "session_id": req.session_id,
             }
             final_state = await agent_graph.ainvoke(
@@ -598,6 +618,8 @@ async def _stream_query_response(
         "serving_model": None,
         "usage": None,
         "debug": {},
+        "retry_warnings": [],
+        "llm_reformulation_failed": False,
         "session_id": req.session_id,
     }
     events: asyncio.Queue[Any] = asyncio.Queue()

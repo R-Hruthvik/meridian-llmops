@@ -5,8 +5,10 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from packages.core.models import SearchResult
 from services.rag_engine import app as app_module
 from services.rag_engine.agent.graph import build_rag_agent_graph
+from services.rag_engine.routers.query import _build_query_response
 from tests.fakes import FakeEmbedder, FakeLLM
 
 QUERY_API_KEY = "query-e2e-key"
@@ -121,3 +123,41 @@ def test_query_requires_auth():
     client = TestClient(app_module.app)
     resp = client.post("/v1/query", json={"query": "What is Qdrant?", "top_k": 3})
     assert resp.status_code == 401
+
+
+def _chunk(chunk_id: str) -> SearchResult:
+    return SearchResult(
+        chunk_id=chunk_id, document_id="d", text="Qdrant stores vectors.", score=0.9
+    )
+
+
+def _chunk_verification():
+    from packages.core.models import VerificationSummary
+
+    return VerificationSummary(status="citations_ok", scope="format_and_numeric_consistency")
+
+
+def test_build_query_response_surfaces_retry_warnings_and_dedupes_sources():
+    warning = "Query reformulation failed (ProviderError); used deterministic fallback"
+    response = _build_query_response(
+        query="What does Qdrant store?",
+        final_answer="Qdrant stores vectors [1].",
+        final_state={
+            "retrieved_chunks": [_chunk("c1"), _chunk("c1"), _chunk("c2")],
+            "retry_warnings": [warning, warning],
+            "serving_provider": "fake",
+            "serving_model": "fake-model",
+        },
+        verification=_chunk_verification(),
+        chunks_data=[_chunk("c1"), _chunk("c1"), _chunk("c2")],
+        flagged_chunk_ids=set(),
+        request_id="req-1",
+        trace_id=None,
+        elapsed_ms=1.0,
+    )
+
+    assert response.retry_warnings == [warning]
+    assert response.degraded_reason == warning
+    assert [chunk.chunk_id for chunk in response.source_chunks] == ["c1", "c2"]
+    assert response.sources == response.source_chunks
+
