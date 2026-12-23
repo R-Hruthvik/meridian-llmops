@@ -36,7 +36,9 @@ def test_guardrail_check_get_is_reachable_on_rag_engine(client):
     )
 
     assert resp.status_code == 200
-    assert resp.json() == InputGuardrails().evaluate("my email is dev@example.com").model_dump()
+    expected = InputGuardrails().evaluate("my email is dev@example.com").model_dump()
+    expected.update({"rails_checked": ["input"], "mode": "input"})
+    assert resp.json() == expected
 
 
 def test_guardrail_check_get_blocks_injection(client):
