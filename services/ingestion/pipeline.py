@@ -15,7 +15,7 @@ from typing import Any
 
 from packages.core.errors import IngestionError
 from packages.core.guardrails import has_possible_prompt_injection
-from packages.core.models import Chunk, Document, DocumentFormat
+from packages.core.models import Chunk, Document, DocumentFormat, Entity, Relationship
 from services.ingestion.chunker import (
     CHUNKER_VERSION,
     NORMALIZER_VERSION,
@@ -81,10 +81,14 @@ class IngestionPipeline:
         storage_root: Path | str | None = None,
         embedder: Embedder | None = None,
         max_upload_bytes: int = 25 * 1024 * 1024,
+        graph_extraction_enabled: bool = True,
     ):
         self.vector_store = vector_store
         self.embedder = embedder
         self.graph_store = graph_store or KnowledgeGraphStore(in_memory=in_memory)
+        # Callers that know the graph gates pass graph_enabled or
+        # graph_context_enabled; the default keeps direct construction unchanged.
+        self.graph_extraction_enabled = graph_extraction_enabled
         self.storage = storage_manager or DocumentStorageManager(storage_root=storage_root)
         self.chunker = TokenAwareChunker()
         self.max_upload_bytes = max_upload_bytes
@@ -142,9 +146,7 @@ class IngestionPipeline:
         )
         injection_found = self._flag_possible_injection(chunks)
         try:
-            entities, relations = self.graph_store.extract_and_store(
-                doc_id, parsed.text, tenant_id=tenant_id, chunks=chunks
-            )
+            entities, relations = self._extract_graph(doc_id, parsed.text, tenant_id, chunks)
             self._index_chunks(chunks, tenant_id=tenant_id)
             document = Document(
                 id=doc_id,
@@ -248,9 +250,7 @@ class IngestionPipeline:
         )
         injection_found = self._flag_possible_injection(chunks)
         try:
-            entities, relations = self.graph_store.extract_and_store(
-                doc_id, parsed.text, tenant_id=tenant_id, chunks=chunks
-            )
+            entities, relations = self._extract_graph(doc_id, parsed.text, tenant_id, chunks)
             self._index_chunks(chunks, tenant_id=tenant_id)
             created_at = ""
             if persist:
@@ -315,6 +315,20 @@ class IngestionPipeline:
                 chunk.metadata["flags"] = flags
                 found = True
         return found
+
+    def _extract_graph(
+        self, doc_id: str, text: str, tenant_id: str, chunks: list[Chunk]
+    ) -> tuple[list[Entity], list[Relationship]]:
+        """Extract graph data only when a graph gate is on.
+
+        With both graph gates off nothing reads or persists the result, so the
+        extraction cost is skipped; empty lists keep the ingest result shape.
+        """
+        if not self.graph_extraction_enabled:
+            return [], []
+        return self.graph_store.extract_and_store(
+            doc_id, text, tenant_id=tenant_id, chunks=chunks
+        )
 
     def _index_chunks(self, chunks: list[Chunk], tenant_id: str = "default") -> int:
         if self.embedder is None:
@@ -390,23 +404,24 @@ class IngestionPipeline:
         if all_chunks:
             self._index_chunks(all_chunks)
             # Hydrate the in-memory knowledge graph from persisted documents.
-            try:
-                self.graph_store.clear_all_graph()
-                for doc in self.storage.list_documents():
-                    doc_id = doc.get("id")
-                    if not doc_id:
-                        continue
-                    full = self.storage.get_document(doc_id)
-                    if not full:
-                        continue
-                    tenant_id = str(full.get("tenant_id", "default"))
-                    text = full.get("text", "")
-                    chunks = self.storage.get_document_chunks(doc_id)
-                    self.graph_store.extract_and_store(
-                        doc_id, text, tenant_id=tenant_id, chunks=chunks
-                    )
-            except Exception as error:  # noqa: BLE001
-                logger.warning("Graph hydration failed: %s", error)
+            if self.graph_extraction_enabled:
+                try:
+                    self.graph_store.clear_all_graph()
+                    for doc in self.storage.list_documents():
+                        doc_id = doc.get("id")
+                        if not doc_id:
+                            continue
+                        full = self.storage.get_document(doc_id)
+                        if not full:
+                            continue
+                        tenant_id = str(full.get("tenant_id", "default"))
+                        text = full.get("text", "")
+                        chunks = self.storage.get_document_chunks(doc_id)
+                        self.graph_store.extract_and_store(
+                            doc_id, text, tenant_id=tenant_id, chunks=chunks
+                        )
+                except Exception as error:  # noqa: BLE001
+                    logger.warning("Graph hydration failed: %s", error)
             total_chunks = len(all_chunks)
             logger.info(
                 "Hydrated %d documents (%d chunks) from dedicated storage.",

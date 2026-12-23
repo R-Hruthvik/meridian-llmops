@@ -32,6 +32,18 @@ retriever = retriever_ref
 tracer = tracer_ref
 
 
+def _graph_status() -> str:
+    """Coarse graph backend state: disabled, ok, degraded or fallback.
+
+    ``disabled`` is not an outage: the graph was not requested. Never raises,
+    because health must always answer.
+    """
+    try:
+        return str(getattr(graph_store, "backend_status", "unknown"))
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
 @router.get("/health/live")
 async def health_live():
     """Process liveness: the app is up and serving."""
@@ -40,16 +52,17 @@ async def health_live():
 
 @router.get("/health/ready")
 async def health_ready(request: Request):
-    """Return only the serving-readiness bit needed by external probes."""
+    """Return the serving-readiness bit plus the graph backend state."""
+    graph = _graph_status()
     try:
         qdrant_health = await asyncio.to_thread(vector_store.health)
         consistency = getattr(request.app.state, "index_consistency", None)
         index_ok = consistency.ok if consistency is not None else False
         embedder = getattr(ingestion_pipeline, "embedder", None)
         ready = qdrant_health.get("status") == "ready" and index_ok and embedder is not None
-        return {"ready": bool(ready)}
+        return {"ready": bool(ready), "graph": graph}
     except Exception:  # noqa: BLE001
-        return {"ready": False}
+        return {"ready": False, "graph": graph}
 
 
 async def _count_vector_chunks(store, tenant_id: str) -> int:
@@ -72,6 +85,7 @@ async def health_check(
     tenant_id = await require_user(x_api_key=x_api_key, x_tenant_id=x_tenant_id)
     return {
         **response,
+        "graph": _graph_status(),
         # Live count, same source as /v1/documents - a boot-time snapshot went stale on ingest.
         "storage_documents": len(
             await asyncio.to_thread(ingestion_pipeline.get_documents, tenant_id=tenant_id)
