@@ -112,6 +112,95 @@ uv run python scripts/reindex.py
 
 Do not use `--yes` without confirming the target collection and having a recoverable copy of the document storage. After rebuilding, check `/health/ready` and `/v1/index/status` again. `/v1/reindex` is the admin API equivalent and also replaces the active index.
 
+## Backup and restore persistent state
+
+Two paths hold state that cannot be rebuilt: `storage/` (the original disk chunks plus the FastEmbed cache and local Qdrant data when embedded mode is used) and the SQLite app database `verified_rag.db` (documents, chunks, review queue, answers). Qdrant can rebuild vectors from the disk chunks, but it cannot rebuild the disk chunks themselves, the catalog, the review queue, or answer records. Back both paths up together.
+
+The image declares `/app/storage` as a volume and defaults `DATABASE_URL` to `sqlite+aiosqlite:////app/storage/verified_rag.db`, so one named volume covers both paths. A `DATABASE_URL` supplied at runtime overrides that default, including one from `--env-file`; keep it out of `.env` or point it at the volume. Use a named volume instead of the anonymous volume Docker creates by default:
+
+```bash
+export MERIDIAN_IMAGE=meridian:latest
+export MERIDIAN_CONTAINER=meridian
+export MERIDIAN_VOLUME=meridian-data
+
+docker run -d --name "$MERIDIAN_CONTAINER" \
+  -v "$MERIDIAN_VOLUME:/app/storage" \
+  -p 8000:8000 \
+  --env-file .env \
+  -e DATABASE_URL=sqlite+aiosqlite:////app/storage/verified_rag.db \
+  "$MERIDIAN_IMAGE"
+```
+
+`-e` wins over `--env-file`, so the app DB stays inside the volume even if `.env` carries another `DATABASE_URL` (for example a Langfuse database). If you intentionally point `DATABASE_URL` elsewhere, back up that location too.
+
+### Backup
+
+A quiesced backup is the safe option: it archives a consistent copy of both paths. The archive is written to a `.partial` name and renamed only after `tar` succeeds, and the container is restarted whether or not the backup worked.
+
+```bash
+STAMP=$(date +%Y%m%d-%H%M%S)
+BACKUP="meridian-backup-$STAMP.tar.gz"
+WAS_RUNNING=$(docker inspect -f '{{.State.Running}}' "$MERIDIAN_CONTAINER")
+docker stop "$MERIDIAN_CONTAINER" >/dev/null 2>&1 || true
+if docker run --rm \
+  -v "$MERIDIAN_VOLUME:/data:ro" \
+  -v "$PWD":/backup \
+  --entrypoint tar "$MERIDIAN_IMAGE" \
+  -czf "/backup/$BACKUP.partial" -C /data .; then
+  mv "$BACKUP.partial" "$BACKUP"
+else
+  rm -f "$BACKUP.partial"
+  echo "backup failed; no archive kept" >&2
+fi
+if [ "$WAS_RUNNING" = true ]; then docker start "$MERIDIAN_CONTAINER" >/dev/null; fi
+test -f "$BACKUP" || exit 1
+```
+
+The archive is created by the container's root user. Renaming and deleting it from the host works because the directory is writable by you, but use `sudo` if you need to inspect or modify its contents from the host.
+
+If the service cannot be stopped, at least take a consistent SQLite copy with the online backup API. The snippet reads the configured `DATABASE_URL` inside the container, so it follows an overridden DB location; it rejects a non-SQLite URL before touching any file, and the copy and cleanup steps run only if it succeeds. It does not cover files changing under `storage/`:
+
+```bash
+DB_BAK=$(docker exec "$MERIDIAN_CONTAINER" python -c "import os, sqlite3; url=os.environ.get('DATABASE_URL','sqlite+aiosqlite:////app/storage/verified_rag.db'); scheme=url.split(':',1)[0]; assert scheme.startswith('sqlite'), f'unsupported DATABASE_URL scheme: {scheme}'; path=url.split('///',1)[1]; bak=path+'.bak'; s=sqlite3.connect(path); d=sqlite3.connect(bak); s.backup(d); d.close(); s.close(); print(bak)") && \
+docker cp "$MERIDIAN_CONTAINER:$DB_BAK" "./$(basename "$DB_BAK").$(date +%Y%m%d-%H%M%S)" && \
+docker exec "$MERIDIAN_CONTAINER" rm -f "$DB_BAK"
+```
+
+### Restore
+
+Restoring replaces the whole volume, so take a fresh backup of the current state first. The command stops if the archive is missing or fails an integrity listing, and it deletes the volume contents only after both checks pass. The container is restarted only when the extraction succeeds.
+
+```bash
+BACKUP=$(ls -1t meridian-backup-*.tar.gz | head -1)
+test -n "$BACKUP" && test -f "$BACKUP" || { echo "no backup archive found" >&2; exit 1; }
+docker stop "$MERIDIAN_CONTAINER" >/dev/null 2>&1 || true
+if ! docker run --rm -e BACKUP="$BACKUP" \
+  -v "$MERIDIAN_VOLUME:/data" \
+  -v "$PWD":/backup \
+  --entrypoint sh "$MERIDIAN_IMAGE" \
+  -c 'test -f "/backup/$BACKUP" || exit 1; tar -tzf "/backup/$BACKUP" >/dev/null || exit 1; find /data -mindepth 1 -delete; tar -xzf "/backup/$BACKUP" -C /data'; then
+  echo "restore failed; inspect the volume before restarting the service" >&2
+  exit 1
+fi
+docker start "$MERIDIAN_CONTAINER" >/dev/null
+```
+
+Verify the restored service:
+
+```bash
+curl -fsS http://localhost:8000/health/ready
+curl -fsS -H "X-API-Key: $ADMIN_API_KEY" http://localhost:8000/v1/index/status
+curl -fsS -H "X-API-Key: $API_KEY" http://localhost:8000/v1/documents
+```
+
+For a host install without Docker, stop the API and archive the same two paths:
+
+```bash
+tar -czf "meridian-state-$(date +%Y%m%d-%H%M%S).tar.gz" storage verified_rag.db
+```
+
+Restore by stopping the API and extracting the archive in the project root.
+
 ## Useful local commands
 
 ```bash

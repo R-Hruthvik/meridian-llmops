@@ -2,6 +2,10 @@ FROM python:3.11-slim@sha256:b7a9e5f6a93d6d4a31f129bbd4bdee69efccb6ded0fb230d78a
 
 ENV OMP_THREAD_LIMIT=1
 ENV APP_ENV=production
+# uv sync installs the runtime into /app/.venv; the base image does not put it on PATH.
+ENV PATH="/app/.venv/bin:$PATH"
+# Keep the SQLite app DB inside the persistent volume declared below.
+ENV DATABASE_URL="sqlite+aiosqlite:////app/storage/verified_rag.db"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nodejs npm tesseract-ocr tesseract-ocr-eng poppler-utils \
@@ -28,5 +32,8 @@ EXPOSE 8000 8001
 
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=4)"]
+
+# Disk corpus, caches and the SQLite app DB must survive container recreation.
+VOLUME ["/app/storage"]
 
 CMD ["uvicorn", "services.rag_engine.app:app", "--host", "0.0.0.0", "--port", "8000"]
