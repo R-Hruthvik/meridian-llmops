@@ -249,11 +249,22 @@ interface ChunkCardProps {
   flagged?: boolean;
 }
 
+/** Scores worth surfacing first: the fused result, then each retrieval stage. */
+const SCORE_ORDER = ['final', 'dense', 'bm25', 'rrf', 'rerank'] as const;
+
 function ChunkCard({ result, index, query, highlighted = false, flagged = false }: ChunkCardProps) {
   const [expanded, setExpanded] = useState(false);
   const rank = result.rank ?? index + 1;
   const isLong = result.text.length > 460;
-  const scoreEntries = Object.entries(result.scores).slice(0, 4);
+  const scoreEntries = useMemo(() => {
+    const order = (key: string): number => {
+      const position = (SCORE_ORDER as readonly string[]).indexOf(key);
+      return position === -1 ? SCORE_ORDER.length : position;
+    };
+    return Object.entries(result.scores)
+      .sort(([left], [right]) => order(left) - order(right))
+      .slice(0, 5);
+  }, [result.scores]);
 
   return (
     <article
@@ -746,8 +757,9 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
         <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-hairline px-4 py-8 text-center">
           <FlaskConical className="h-5 w-5 text-ink-faint" strokeWidth={1.6} />
           <p className="max-w-[18rem] text-[11px] leading-relaxed text-ink-muted">
-            Run a raw retrieval query to inspect dense, lexical, and reranked chunk scores without
-            calling an LLM.
+            Run a raw retrieval query to inspect dense, lexical, and{' '}
+            {state.params.rerank === true ? 'reranked' : 'fused'} chunk scores without calling an
+            LLM.
           </p>
         </div>
       ) : null}
