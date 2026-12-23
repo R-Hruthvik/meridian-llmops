@@ -120,6 +120,15 @@ export interface ChunkItem {
 }
 
 /** Per-backend index telemetry for the Ops console. */
+/** Storage layout and vector backend reported by `/v1/index/status`. */
+export interface IndexStorageLayout {
+  vector_backend: string;
+  qdrant_path: string | null;
+  payload_indexes: boolean;
+  root: string;
+  directories: Record<string, string>;
+}
+
 export interface IndexStatusResponse {
   vector: {
     collections: string[];
@@ -153,6 +162,7 @@ export interface IndexStatusResponse {
     string,
     { reachable: boolean; is_fallback: boolean; endpoint: string; detail: string }
   >;
+  storage?: IndexStorageLayout | null;
 }
 
 /** Human-in-the-loop extraction review queue item. */

@@ -34,7 +34,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType }
 import { StatusBadge, type StatusTone } from '../../components/shell/StatusBadge';
 import { ApiError, apiFetch } from '../../core/api';
 import { FADE_UP, SPRING_SNAPPY, STAGGER_CONTAINER, STAGGER_ITEM } from '../../core/motion';
-import type { IndexStatusResponse } from '../../core/types';
+import type { IndexStatusResponse, IndexStorageLayout } from '../../core/types';
 
 /* -------------------------------------------------------------------------- */
 /* Primitives                                                                 */
@@ -116,6 +116,8 @@ export interface HealthSnapshot {
   detail: string | null;
   latencyMs: number | null;
   checks: Array<{ name: string; ok: boolean }>;
+  /** Coarse graph backend state: ok | fallback | disabled | degraded. */
+  graph: string | null;
 }
 
 function normalizeChecks(raw: unknown): Array<{ name: string; ok: boolean }> {
@@ -156,6 +158,7 @@ export function normalizeHealth(raw: unknown, latencyMs: number | null = null): 
     detail: firstString(record['detail'], record['message'], record['description']),
     latencyMs,
     checks: normalizeChecks(record['checks'] ?? record['components'] ?? record['dependencies']),
+    graph: firstString(record['graph']),
   };
 }
 
@@ -170,15 +173,19 @@ export function normalizeReadiness(raw: unknown, latencyMs: number | null = null
   );
   const inferred = checks.length > 0 ? checks.every((check) => check.ok) : null;
   const ready = explicit ?? inferred ?? statusTone(status) === 'ok';
+  const graph = firstString(record['graph']);
+  /* A requested-but-unserved graph is a warning even when the core is ready. */
+  const graphDegraded = graph !== null && /^(degraded|fallback)$/i.test(graph);
 
   return {
     status,
-    tone: ready ? 'ok' : 'warn',
+    tone: ready && !graphDegraded ? 'ok' : 'warn',
     ready,
     version: firstString(record['version']),
     detail: firstString(record['detail'], record['message']),
     latencyMs,
     checks,
+    graph,
   };
 }
 
@@ -191,7 +198,7 @@ export type BackendKey = 'vector' | 'graph' | 'lexical' | 'relational';
 const BACKEND_KEYS: BackendKey[] = ['vector', 'graph', 'lexical', 'relational'];
 
 export interface Reachability {
-  label: 'Online' | 'Fallback' | 'Offline' | 'Unknown';
+  label: 'Online' | 'Fallback' | 'Offline' | 'Disabled' | 'Degraded' | 'Unknown';
   tone: StatusTone;
 }
 
@@ -265,6 +272,24 @@ export function normalizeIndexStatus(raw: unknown): IndexStatusResponse | null {
   const totalRows =
     asNumber(relational['total_rows']) ?? tables.reduce((sum, table) => sum + table.row_count, 0);
 
+  const storageSource = isRecord(raw['storage']) ? raw['storage'] : null;
+  let storage: IndexStorageLayout | null = null;
+  if (storageSource) {
+    const directories: Record<string, string> = {};
+    if (isRecord(storageSource['directories'])) {
+      for (const [name, value] of Object.entries(storageSource['directories'])) {
+        if (typeof value === 'string') directories[name] = value;
+      }
+    }
+    storage = {
+      vector_backend: asString(storageSource['vector_backend'], 'qdrant'),
+      qdrant_path: firstString(storageSource['qdrant_path']),
+      payload_indexes: asBool(storageSource['payload_indexes']),
+      root: asString(storageSource['root']),
+      directories,
+    };
+  }
+
   return {
     vector: {
       collections: collections.length > 0 ? collections : base.vector.collections,
@@ -295,6 +320,7 @@ export function normalizeIndexStatus(raw: unknown): IndexStatusResponse | null {
       detail: asString(relational['detail']),
     },
     backends,
+    storage,
   };
 }
 
@@ -302,8 +328,18 @@ export function normalizeIndexStatus(raw: unknown): IndexStatusResponse | null {
 export function backendReachability(
   status: IndexStatusResponse | null,
   key: BackendKey,
+  graphState: string | null = null,
 ): Reachability {
   if (!status) return { label: 'Unknown', tone: 'neutral' };
+
+  /* `/health/ready` knows why the graph is absent: disabled is a choice, not
+     an outage, so it must never render as Offline. */
+  if (key === 'graph' && graphState) {
+    const state = graphState.trim().toLowerCase();
+    if (state === 'disabled') return { label: 'Disabled', tone: 'neutral' };
+    if (state === 'degraded') return { label: 'Degraded', tone: 'fail' };
+    if (state === 'fallback') return { label: 'Fallback', tone: 'warn' };
+  }
 
   const entry = status.backends[key];
   if (entry) {
@@ -315,14 +351,27 @@ export function backendReachability(
   return status[key].is_fallback ? { label: 'Fallback', tone: 'warn' } : { label: 'Online', tone: 'ok' };
 }
 
-export function onlineCount(status: IndexStatusResponse | null): { online: number; fallback: number; offline: number } {
-  const tally = { online: 0, fallback: 0, offline: 0 };
+export interface StoreTally {
+  online: number;
+  fallback: number;
+  offline: number;
+  disabled: number;
+  degraded: number;
+}
+
+export function onlineCount(
+  status: IndexStatusResponse | null,
+  graphState: string | null = null,
+): StoreTally {
+  const tally: StoreTally = { online: 0, fallback: 0, offline: 0, disabled: 0, degraded: 0 };
   if (!status) return tally;
   for (const key of BACKEND_KEYS) {
-    const reach = backendReachability(status, key);
+    const reach = backendReachability(status, key, key === 'graph' ? graphState : null);
     if (reach.label === 'Online') tally.online += 1;
     else if (reach.label === 'Fallback') tally.fallback += 1;
     else if (reach.label === 'Offline') tally.offline += 1;
+    else if (reach.label === 'Disabled') tally.disabled += 1;
+    else if (reach.label === 'Degraded') tally.degraded += 1;
   }
   return tally;
 }
@@ -463,25 +512,32 @@ function HealthPill({
   snapshot,
   error,
   pending,
+  forceTone,
+  forceText,
 }: {
   icon: ComponentType<{ className?: string; strokeWidth?: number }>;
   label: string;
   snapshot: HealthSnapshot | null;
   error: string | null;
   pending: boolean;
+  /** Lets the host override a probe that cannot see store reachability. */
+  forceTone?: StatusTone;
+  forceText?: string;
 }) {
-  const tone: StatusTone = error ? 'fail' : snapshot ? snapshot.tone : 'neutral';
+  const tone: StatusTone = forceTone ?? (error ? 'fail' : snapshot ? snapshot.tone : 'neutral');
   /* "unknown" is the normalizer's placeholder for "no status in the payload". */
   const status = snapshot?.status === 'unknown' ? 'not checked' : snapshot?.status;
-  const text = error
-    ? 'unreachable'
-    : snapshot
-      ? label === 'Readiness'
-        ? `${snapshot.ready ? 'ready' : status}`
-        : status
-      : pending
-        ? 'checking…'
-        : 'not checked';
+  const text =
+    forceText ??
+    (error
+      ? 'unreachable'
+      : snapshot
+        ? label === 'Readiness'
+          ? `${snapshot.ready ? 'ready' : status}`
+          : status
+        : pending
+          ? 'checking…'
+          : 'not checked');
 
   return (
     <span
@@ -558,7 +614,7 @@ function BackendCard({
       whileHover={{ y: -2 }}
       transition={SPRING_SNAPPY}
       className={cx(
-        'group relative flex flex-col gap-2.5 overflow-hidden rounded-lg border bg-elevated/80 p-3.5 shadow-hairline backdrop-blur-xl transition-colors transition-opacity duration-200 group-hover:opacity-60 hover:!opacity-100',
+        'group relative flex flex-col gap-2.5 overflow-hidden rounded-lg border bg-elevated/80 p-3.5 shadow-hairline backdrop-blur-xl transition-colors',
         reach.tone === 'fail'
           ? 'border-fail/30'
           : reach.tone === 'warn'
@@ -630,6 +686,55 @@ function BackendCard({
         </p>
       ) : null}
     </motion.article>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Storage layout                                                             */
+/* -------------------------------------------------------------------------- */
+
+function StorageStrip({ storage }: { storage: IndexStorageLayout }) {
+  const embedded = storage.vector_backend === 'qdrant_local';
+  return (
+    <motion.section
+      variants={FADE_UP}
+      initial="initial"
+      animate="animate"
+      aria-label="Storage layout"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-hairline bg-elevated/60 px-2.5 py-2 shadow-hairline"
+    >
+      <span className="text-[9.5px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
+        Storage
+      </span>
+      <StatusBadge
+        tone={embedded ? 'warn' : 'ok'}
+        size="sm"
+        label={storage.vector_backend}
+        title={storage.qdrant_path ?? undefined}
+      />
+      {embedded ? (
+        <span className="text-[10px] font-medium text-warn-ink">
+          embedded · payload indexes ignored
+        </span>
+      ) : null}
+      <span
+        className="min-w-0 truncate font-mono text-[9.5px] text-ink-muted"
+        title={storage.root}
+      >
+        {storage.root}
+      </span>
+      <span className="flex flex-wrap items-center gap-1">
+        {Object.entries(storage.directories).map(([name, path]) => (
+          <span
+            key={name}
+            title={path}
+            className="rounded-[5px] border border-hairline bg-subtle/60 px-1.5 py-0.5 font-mono text-[9px] text-ink-faint"
+          >
+            {name}
+          </span>
+        ))}
+      </span>
+    </motion.section>
   );
 }
 
@@ -820,17 +925,27 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
     }
   }, [metrics]);
 
+  const graphState = readiness?.graph ?? null;
   const reach = useMemo(
     () => ({
       vector: backendReachability(index, 'vector'),
-      graph: backendReachability(index, 'graph'),
+      graph: backendReachability(index, 'graph', graphState),
       lexical: backendReachability(index, 'lexical'),
       relational: backendReachability(index, 'relational'),
     }),
-    [index],
+    [graphState, index],
   );
 
-  const tally = useMemo(() => onlineCount(index), [index]);
+  const tally = useMemo(() => onlineCount(index, graphState), [graphState, index]);
+  /* A required store that is really down must show up in the top strip, not
+     only on its card. Disabled stores are a choice and never count here. */
+  const offlineStores = tally.offline + tally.degraded;
+  const readinessNote =
+    offlineStores > 0
+      ? `${offlineStores} store${offlineStores === 1 ? '' : 's'} offline`
+      : graphState === 'disabled' && readiness?.ready
+        ? 'ready · graph disabled'
+        : undefined;
   const highlights = useMemo(() => metricHighlights(metrics ?? []), [metrics]);
   const running = reindex.status === 'running';
   /* Single source of truth for the offline state: when the index read fails and
@@ -864,6 +979,8 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
                 snapshot={readiness}
                 error={readinessError}
                 pending={loading}
+                forceTone={offlineStores > 0 && !readinessError ? 'fail' : undefined}
+                forceText={readinessNote}
               />
             </>
           )}
@@ -893,13 +1010,15 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
         <p className="text-[9.5px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
           Index stores
         </p>
-        <p className="flex items-center gap-1.5 text-[10px] text-ink-muted">
+        <p className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted">
           <span className="tabular font-medium text-ink">
-            {tally.online}/{BACKEND_KEYS.length}
+            {tally.online}/{BACKEND_KEYS.length - tally.disabled}
           </span>
           online
           {tally.fallback > 0 ? <span className="text-warn-ink">· {tally.fallback} fallback</span> : null}
+          {tally.degraded > 0 ? <span className="text-fail-ink">· {tally.degraded} degraded</span> : null}
           {tally.offline > 0 ? <span className="text-fail-ink">· {tally.offline} offline</span> : null}
+          {tally.disabled > 0 ? <span className="text-ink-muted">· {tally.disabled} disabled</span> : null}
         </p>
       </div>
 
@@ -935,6 +1054,16 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
             exit="exit"
             className="group grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4"
           >
+            {!index ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className="col-span-full flex items-center gap-1.5 text-[11px] text-ink-muted"
+              >
+                <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2.6} />
+                Reading index stores…
+              </p>
+            ) : null}
             {!index
               ? [0, 1, 2, 3].map((key) => (
                   <div
@@ -969,7 +1098,7 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
                     store="Neo4j"
                     icon={Network}
                     reach={reach.graph}
-                    isFallback={index.graph.is_fallback}
+                    isFallback={index.graph.is_fallback && reach.graph.label !== 'Disabled'}
                     primaryLabel="nodes"
                     primaryValue={index.graph.node_count}
                     stats={[
@@ -977,7 +1106,11 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
                       { label: 'entity index', value: index.graph.entity_index_size },
                     ]}
                     breakdown={[]}
-                    detail={index.graph.detail}
+                    detail={
+                      reach.graph.label === 'Disabled'
+                        ? 'Graph backend disabled by configuration; counts come from the in-process graph, not Neo4j.'
+                        : index.graph.detail
+                    }
                   />,
                   <BackendCard
                     key="lexical"
@@ -1015,6 +1148,8 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
           </motion.div>
         )}
       </AnimatePresence>
+
+      {index?.storage ? <StorageStrip storage={index.storage} /> : null}
 
       {/* ---------------- reindex ---------------- */}
       <motion.section

@@ -439,8 +439,20 @@ describe('telemetry normalizers', () => {
       label: 'Offline',
       tone: 'fail',
     });
-    expect(onlineCount(offline)).toEqual({ online: 2, fallback: 1, offline: 1 });
-    expect(onlineCount(status)).toEqual({ online: 3, fallback: 1, offline: 0 });
+    expect(onlineCount(offline)).toEqual({
+      online: 2,
+      fallback: 1,
+      offline: 1,
+      disabled: 0,
+      degraded: 0,
+    });
+    expect(onlineCount(status)).toEqual({
+      online: 3,
+      fallback: 1,
+      offline: 0,
+      disabled: 0,
+      degraded: 0,
+    });
   });
 
   it('flattens metrics and highlights counters/timings', () => {
