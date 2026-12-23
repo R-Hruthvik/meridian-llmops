@@ -11,7 +11,12 @@ from qdrant_client import QdrantClient, models
 
 from packages.core.errors import IndexMismatchError, IndexReadError, IndexWriteError
 from packages.core.models import Chunk
-from services.ingestion.vector_store import RECREATE_ENV, QdrantChunkStore, point_id
+from services.ingestion.vector_store import (
+    RECREATE_ENV,
+    QdrantChunkStore,
+    legacy_point_id,
+    point_id,
+)
 
 
 @pytest.fixture
@@ -35,9 +40,61 @@ def chunk(identifier="legacy-doc-chunk-0", document="doc", tenant="default", fil
 def test_uuid5_ids_are_stable_and_upserts_idempotent(store):
     for identifier in ("legacy-doc-chunk-0", "12345678-1234-1234-1234-123456789abc"):
         assert uuid.UUID(point_id(identifier)).version == 5
+        assert uuid.UUID(point_id(identifier, "tenant-a")).version == 5
+    assert point_id("chunk", "tenant-a") == point_id("chunk", "tenant-a")
+    assert point_id("chunk", "tenant-a") != point_id("chunk", "tenant-b")
+    assert point_id("chunk", "tenant-a") != legacy_point_id("chunk")
+    assert point_id("chunk") == point_id("chunk", "default")
     store.upsert_chunks([chunk()], [[1.0, 0.0, 0.0]])
     store.upsert_chunks([chunk()], [[1.0, 0.0, 0.0]])
     assert store.count() == 1
+
+
+def test_same_chunk_id_coexists_across_tenants(store):
+    store.upsert_chunks([chunk("shared", "doc", "one")], [[1.0, 0.0, 0.0]])
+    store.upsert_chunks([chunk("shared", "doc", "two")], [[0.0, 1.0, 0.0]])
+    assert store.count() == 2
+    assert [hit.chunk.id for hit in store.search([1.0, 0.0, 0.0], 10, "one")] == ["shared"]
+    assert [hit.chunk.id for hit in store.search([0.0, 1.0, 0.0], 10, "two")] == ["shared"]
+    assert store.delete_document("doc", "one") == 1
+    assert store.count(tenant_id="one") == 0
+    assert store.count(tenant_id="two") == 1
+    assert [hit.chunk.id for hit in store.search([0.0, 1.0, 0.0], 10, "two")] == ["shared"]
+
+
+def test_reingest_purges_legacy_scheme_points(store):
+    legacy = [chunk("legacy-0", "doc", "one"), chunk("legacy-1", "doc", "one"),
+              chunk("gone-2", "doc", "one")]
+    # Simulate pre-tenant writes: points keyed by the legacy chunk-id-only hash.
+    store.client.upsert(
+        "chunks",
+        points=[
+            models.PointStruct(
+                id=legacy_point_id(c.id), vector=[1.0, 0.0, 0.0], payload=store._payload(c)
+            )
+            for c in legacy
+        ],
+        wait=True,
+    )
+    other = chunk("other-0", "other-doc", "two")
+    store.client.upsert(
+        "chunks",
+        points=[models.PointStruct(
+            id=legacy_point_id(other.id), vector=[1.0, 0.0, 0.0], payload=store._payload(other)
+        )],
+        wait=True,
+    )
+    assert store.count() == 4
+
+    store.upsert_chunks([chunk("legacy-0", "doc", "one")], [[1.0, 0.0, 0.0]])
+
+    assert store.count() == 2
+    assert {c.id for c in store.get_all_chunks("one")} == {"legacy-0"}
+    points, _ = store.client.scroll("chunks", with_payload=False, with_vectors=False)
+    assert {str(point.id) for point in points} == {
+        point_id("legacy-0", "one"),
+        legacy_point_id("other-0"),
+    }
 
 
 def test_search_materializes_complete_payload_without_local_cache(store):
