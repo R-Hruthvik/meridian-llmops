@@ -21,6 +21,7 @@ sample_docs/
 web-articles/
 *.md
 !README.md
+!ARCHITECTURE.md
 !AGENTS.md
 !CONTEXT.md
 !CONTRIBUTING.md

@@ -58,7 +58,7 @@ Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI, and Docker for Qdr
    make retrieval-check
    ```
 
-   The smoke check builds its own in-memory Qdrant index from `sample_docs`; it does not query the server index created by `make ingest`.
+   The smoke check builds its own in-memory Qdrant index from `evals/fixtures`; it does not query the server index created by `make ingest`.
 
 4. Start the API in another terminal and verify the server index without invoking a model:
 

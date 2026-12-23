@@ -4,14 +4,16 @@ Organised 2026-10-06. 759 `.md` files existed in the repo at that point; **51 we
 
 ## Read in this order
 
-1. [`../README.md`](../README.md) — what the product is and its delivery history
-2. [`archive/2026-09-planning/2026-09-28_DIRECTION.md`](archive/2026-09-planning/2026-09-28_DIRECTION.md) — where the product was going (archived)
-3. [`OPEN_WORK.md`](OPEN_WORK.md) — concrete remaining work extracted from the archived plans
+1. [`../ARCHITECTURE.md`](../ARCHITECTURE.md) — how the shipped system fits together, verified against the code
+2. [`../README.md`](../README.md) — what the product is and its delivery history
+3. [`archive/2026-09-planning/2026-09-28_DIRECTION.md`](archive/2026-09-planning/2026-09-28_DIRECTION.md) — where the product was going (archived)
+4. [`OPEN_WORK.md`](OPEN_WORK.md) — concrete remaining work extracted from the archived plans
 
 ## What's true today
 
 | Document | What it holds |
 |---|---|
+| [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | Current runtime topology, query/streaming contracts, verification honesty, module map |
 | [`adr/`](adr/) | 25 architecture decision records. Each carries a `Status:` header — **check it before trusting the decision**, six have drifted from the code |
 | [`agents/`](agents/) | How skills read the repo, GitHub issue conventions, triage labels |
 | [`OPEN_WORK.md`](OPEN_WORK.md) | Remaining work extracted from the archived plans, tagged by verification status |
@@ -31,14 +33,14 @@ Progress below was measured against the code on 2026-10-06, **not** read from th
 | Web UX | [spec](archive/2026-09-planning/2026-09-28_PLAN_WEB_UX.md) / [steps](archive/2026-09-planning/2026-09-28_PLAN_WEB_UX_PHASED.md) | Phase 1 | Phase 3 — TanStack Query layer, typed settings form |
 | Ops + Evals + DX | [spec](archive/2026-09-planning/2026-09-28_PLAN_OPS_DX.md) / [steps](archive/2026-09-planning/2026-09-28_PLAN_OPS_DX_PHASED.md) | Phase 2 — the blocking eval gate is real | Phase 3 — Langfuse v4, pin Node 22 |
 | Gateway | [spec](archive/2026-09-planning/2026-09-28_PLAN_GATEWAY.md) / [steps](archive/2026-09-planning/2026-09-28_PLAN_GATEWAY_PHASED.md) | Phase 0 | Phase 2 — the `api.py` / `routes/` / `proxy/` / `rails/` split |
-| RAG Engine | [spec](archive/2026-09-planning/2026-09-28_PLAN_RAG_ENGINE.md) / [steps](archive/2026-09-planning/2026-09-28_PLAN_RAG_ENGINE_PHASED.md) | Phase 0 | Phase 2 — `routers/` split, `app.py` is still 1020 inline lines |
-| Ingestion + Memory | [spec](archive/2026-09-planning/2026-09-28_PLAN_INGESTION_MEMORY.md) / [steps](archive/2026-09-planning/2026-09-28_PLAN_INGESTION_MEMORY_PHASED.md) | — | Phase 0 — BM25 eviction, `MemoryCoordinator` |
+| RAG Engine | [spec](archive/2026-09-planning/2026-09-28_PLAN_RAG_ENGINE.md) / [steps](archive/2026-09-planning/2026-09-28_PLAN_RAG_ENGINE_PHASED.md) | Phase 0; Phase 2 router split (`app.py` is now a mount) | Phase 2 entity linker + merged verifier; remaining Phase 3 items |
+| Ingestion + Memory | [spec](archive/2026-09-planning/2026-09-28_PLAN_INGESTION_MEMORY.md) / [steps](archive/2026-09-planning/2026-09-28_PLAN_INGESTION_MEMORY_PHASED.md) | Phase 0 BM25 eviction | `MemoryCoordinator` |
 
-Supporting reads: [`2026-09-28_TECH_TRENDS_CATCHUP.md`](archive/2026-09-planning/2026-09-28_TECH_TRENDS_CATCHUP.md) — every dependency-lag risk it names is still live. [`2026-09-28_UX_BACKEND_FOCUS.md`](archive/2026-09-planning/2026-09-28_UX_BACKEND_FOCUS.md) — 6 of its 7 gaps are now closed; only gap 6 (BM25 has no eviction) remains.
+Supporting reads: [`2026-09-28_TECH_TRENDS_CATCHUP.md`](archive/2026-09-planning/2026-09-28_TECH_TRENDS_CATCHUP.md) — every dependency-lag risk it names is still live. [`2026-09-28_UX_BACKEND_FOCUS.md`](archive/2026-09-planning/2026-09-28_UX_BACKEND_FOCUS.md) — all 7 of its gaps are now closed.
 
 ### Pattern worth knowing
 
-Phases 0 and 1 — safety flags and request/response contracts — were broadly delivered. **Nearly every Phase 2 "restructure" was skipped.** The outstanding bulk is splitting large modules, not adding features.
+Phases 0 and 1 — safety flags and request/response contracts — were broadly delivered. **Several Phase 2 "restructures" were skipped** (the Gateway split and `MemoryCoordinator`); the RAG Engine router split did land. The outstanding bulk is still module decomposition, not new features.
 
 ## adr/ — decision records
 

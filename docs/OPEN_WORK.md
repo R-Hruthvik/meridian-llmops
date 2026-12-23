@@ -74,8 +74,10 @@ router split, lifespan client close, Langfuse legacy call sites, health-bound op
 
 ## Tooling / docs (from this pass)
 
-- `Makefile` `retrieval-check` target is declared in `.PHONY` and help but has no recipe; `README.md`, `CONTRIBUTING.md` and `docs/RUNBOOK.md` all invoke it. Proposed patch in the 2026-12-21 recovery report. `verified open`
-- `make eval` runs `scripts/eval_retrieval.py --reranker none` (reranker comparison on the smoke set), while `README.md` says it evaluates the 50-case golden set and `docs/RUNBOOK.md` calls it the golden evaluation. CI no longer runs any retrieval eval. Decide which entry point is canonical. `needs decision`
-- Golden retrieval gate exists (`evals/eval_retrieval.py --thresholds`) but is not wired into CI since commit `d9458a5`. `verified open`
+All three items are resolved as of the 2026-12-22 close-out:
 
-Count: 40 planning items (29 `verified open`, 11 `needs code check`) plus 3 tooling/doc items.
+- ~~`Makefile` `retrieval-check` target has no recipe~~ — `make retrieval-check` now runs `scripts/retrieval_check.py` against the smoke questions.
+- ~~`make eval` entry point is ambiguous~~ — `make eval` now runs the golden retrieval evaluation against `evals/thresholds.json`; `README.md` and `docs/RUNBOOK.md` describe that same gate.
+- ~~Retrieval gate is not wired into CI~~ — `.github/workflows/ci.yml` runs the golden evaluation and uploads its report (restored in PR #207).
+
+Count: 40 planning items (29 `verified open`, 11 `needs code check`). No open tooling/doc items.
