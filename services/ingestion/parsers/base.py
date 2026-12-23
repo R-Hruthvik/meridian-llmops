@@ -1,8 +1,16 @@
 """Shared parser output contract."""
 
+import re
 from dataclasses import dataclass, field
 
 from packages.core.models import DocumentFormat
+
+_EMPTY_ANCHOR_RE = re.compile(r"\[\]\(\s*#[^)]*\)")
+
+
+def clean_heading_text(text: str) -> str:
+    """Strip empty markdown anchors (``[](#anchor)``) and collapse whitespace."""
+    return " ".join(_EMPTY_ANCHOR_RE.sub("", text).split())
 
 
 @dataclass(frozen=True)

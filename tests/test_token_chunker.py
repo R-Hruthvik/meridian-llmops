@@ -259,3 +259,85 @@ def test_format_budgets_do_not_leak_between_documents():
     # MD target is 350 tokens, so the two 200-token paragraphs split into two chunks.
     # Inheriting the PDF budget (400) would merge them into one.
     assert len(chunks) == 2
+
+
+def test_format_budgets_stay_per_document_across_repeated_mixed_ingests():
+    """Repeated mixed-format ingests must not drift: each doc uses its own format budget.
+
+    PDF target 400 merges the two 200-token paragraphs into one chunk; MD (350)
+    and TXT (300) split them into two. Any leaked budget changes the counts.
+    """
+    chunker = TokenAwareChunker()
+    # (FORMAT_CHUNK_PARAMS key, parsed format, expected target, expected chunk count)
+    sequence = [
+        ("txt", DocumentFormat.TXT, 300, 2),
+        ("pdf", DocumentFormat.PDF, 400, 1),
+        ("md", DocumentFormat.MARKDOWN, 350, 2),
+        ("pdf", DocumentFormat.PDF, 400, 1),
+        ("txt", DocumentFormat.TXT, 300, 2),
+    ]
+    for fmt_key, fmt, expected_target, expected_chunks in sequence:
+        parsed = ParsedDocument(
+            title=fmt_key,
+            format=fmt,
+            blocks=[
+                Block(kind="paragraph", text=" ".join(f"{fmt_key}a{i}" for i in range(200))),
+                Block(kind="paragraph", text=" ".join(f"{fmt_key}b{i}" for i in range(200))),
+            ],
+        )
+        chunks = chunker.chunk_document(
+            parsed, doc_id=f"{fmt_key}-doc", source=f"doc.{fmt_key}", source_format=fmt_key
+        )
+        assert len(chunks) == expected_chunks, fmt_key
+        assert chunker._resolve_budgets(fmt_key)[0] == expected_target
+        assert (chunker.target_tokens, chunker.max_tokens, chunker.overlap_tokens) == (350, 450, 50)
+        assert chunker.source_format == "default"
+
+
+def test_markdown_empty_anchor_headings_fall_back_to_real_headings():
+    """Empty anchors like ``[](#how-to...)`` must not leak into heading_path."""
+    from services.ingestion.parsers.md import parse_markdown
+
+    def body(prefix: str) -> str:
+        return " ".join(f"{prefix}{index}" for index in range(80))
+
+    parsed = parse_markdown(
+        "# [](#how-to-get-started-with-qdrant-local) How to Get Started\n\n"
+        f"{body('start')}\n\n"
+        "## [](##) Setup Steps\n\n"
+        f"{body('setup')}\n\n"
+        "## [](##only-anchor)\n\n"
+        f"{body('tail')}\n"
+    )
+
+    assert parsed.title == "How to Get Started"
+    assert [b.text for b in parsed.blocks if b.kind == "heading"] == [
+        "How to Get Started",
+        "Setup Steps",
+    ]
+
+    chunks = TokenAwareChunker(
+        target_tokens=100, max_tokens=150, overlap_tokens=0
+    ).chunk_document(parsed, doc_id="anchor-doc", source="anchors.md", source_format="md")
+
+    assert chunks
+    assert all("[](" not in (chunk.metadata["heading_path"] or "") for chunk in chunks)
+    paths = [chunk.metadata["heading_path"] for chunk in chunks]
+    assert "How to Get Started" in paths
+    assert "How to Get Started > Setup Steps" in paths
+    # The anchor-only heading adds nothing: its body stays under the nearest real heading.
+    assert paths[-1] == "How to Get Started > Setup Steps"
+
+
+def test_chunker_anchor_only_heading_without_previous_heading_is_empty():
+    parsed = make_parsed(
+        [
+            Block(kind="heading", text="[](##only-anchor)", level=1),
+            Block(kind="paragraph", text="Body text with enough words to chunk. " * 5),
+        ]
+    )
+
+    chunks = TokenAwareChunker().chunk_document(parsed, doc_id="d1", source="anchors.md")
+
+    assert chunks[0].section_heading is None
+    assert chunks[0].metadata["heading_path"] == ""

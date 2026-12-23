@@ -3,7 +3,7 @@
 import re
 
 from packages.core.models import DocumentFormat
-from services.ingestion.parsers.base import Block, ParsedDocument
+from services.ingestion.parsers.base import Block, ParsedDocument, clean_heading_text
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 _FENCE = re.compile(r"^(```|~~~)")
@@ -43,9 +43,11 @@ def parse_markdown(content: str, title: str = "") -> ParsedDocument:
         heading = _HEADING.match(line)
         if heading:
             flush_paragraph()
-            blocks.append(
-                Block(kind="heading", text=heading.group(2).strip(), level=len(heading.group(1)))
-            )
+            heading_text = clean_heading_text(heading.group(2))
+            if heading_text:
+                blocks.append(
+                    Block(kind="heading", text=heading_text, level=len(heading.group(1)))
+                )
             index += 1
             continue
 

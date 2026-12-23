@@ -13,6 +13,7 @@ from packages.core.db_models import Base, ORMDocument
 from services.rag_engine.index_inspector import build_index_status
 
 HEADERS = {"X-API-Key": "meridian-test-admin-key-2026"}
+USER_HEADERS = {"X-API-Key": "meridian-test-secret-key-2026"}
 
 
 class _DeadStore:
@@ -71,6 +72,53 @@ def test_index_status_reports_every_section_when_backends_are_down(client):
 
 def test_index_status_requires_api_key(client):
     assert client.get("/v1/index/status").status_code == 401
+
+
+def test_relational_presentation_omits_tables_no_active_path_writes():
+    """Dead relational tables must not be presented as an empty live database."""
+    from packages.core.models import RelationalIndexStatus, TableRowCount
+    from services.rag_engine.routers.ops import (
+        _LEGACY_RELATIONAL_TABLES,
+        _without_legacy_relational_tables,
+    )
+
+    relational = RelationalIndexStatus(
+        dialect="sqlite",
+        tables=[
+            *[TableRowCount(name=name, row_count=0) for name in sorted(_LEGACY_RELATIONAL_TABLES)],
+            TableRowCount(name="future_table", row_count=2),
+        ],
+        total_rows=2,
+        is_fallback=False,
+        detail="Read live from sqlite.",
+    )
+
+    presented = _without_legacy_relational_tables(relational)
+
+    assert [table.name for table in presented.tables] == ["future_table"]
+    assert presented.total_rows == 2
+    assert "not populated on the active ingest/query path" in presented.detail
+
+
+def test_relational_presentation_keeps_unreachable_detail(client):
+    """An unreachable store still reports unreachable, not legacy omission."""
+    from packages.core.models import RelationalIndexStatus
+    from services.rag_engine.routers.ops import _without_legacy_relational_tables
+
+    relational = RelationalIndexStatus(
+        dialect=None, tables=[], total_rows=0, is_fallback=True, detail="unreachable"
+    )
+
+    assert _without_legacy_relational_tables(relational) is relational
+
+
+def test_index_status_endpoint_omits_dead_relational_tables(client):
+    from services.rag_engine.routers.ops import _LEGACY_RELATIONAL_TABLES
+
+    body = client.get("/v1/index/status", headers=HEADERS).json()
+
+    presented = {table["name"] for table in body["relational"]["tables"]}
+    assert presented.isdisjoint(_LEGACY_RELATIONAL_TABLES)
 
 
 @pytest.mark.asyncio
@@ -166,3 +214,29 @@ async def test_lexical_corpus_size_is_read_from_the_live_retriever(db_session):
     assert after.lexical.corpus_size == len(retriever.bm25_index.chunks)
     assert after.lexical.corpus_size > before.lexical.corpus_size
     assert after.lexical.document_count >= 1
+
+
+
+def test_health_summary_is_safe_for_non_admin_user(client):
+    """Regular users get backend mode + counts, never the admin storage layout."""
+    response = client.get("/health", headers=USER_HEADERS)
+    assert response.status_code == 200
+    body = response.json()
+
+    assert body["vector_backend"] in {"qdrant", "qdrant_local"}
+    assert isinstance(body["storage_documents"], int)
+    assert isinstance(body["vector_chunks"], int)
+    assert not {"storage", "root", "directories", "qdrant_path"} & set(body)
+    assert client.get("/v1/index/status", headers=USER_HEADERS).status_code == 403
+
+
+def test_health_summary_also_serves_admin(client):
+    body = client.get("/health", headers=HEADERS).json()
+    assert body["vector_backend"] in {"qdrant", "qdrant_local"}
+    assert isinstance(body["storage_documents"], int)
+    assert isinstance(body["vector_chunks"], int)
+    assert client.get("/v1/index/status", headers=HEADERS).status_code == 200
+
+
+def test_health_unauthenticated_has_no_storage_summary(client):
+    assert set(client.get("/health").json()) == {"status", "service"}

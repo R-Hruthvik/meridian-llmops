@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from packages.core.config import get_settings
-from packages.core.models import IndexStatusResponse
+from packages.core.models import IndexStatusResponse, RelationalIndexStatus
 from services.ingestion.manifest import check_consistency
 from services.ingestion.storage import get_default_storage_root
 from services.rag_engine.deps import require_admin, require_user
@@ -42,6 +42,50 @@ class OpsIndexStatus(IndexStatusResponse):
     """Index status plus the storage layout the Ops surface reports."""
 
     storage: StorageLayout | None = None
+
+
+# Relational tables that no active path writes. Ingestion persists disk JSON
+# plus Qdrant/BM25 and never opens a SQL session; query/retrieval only read
+# review flags; nothing creates extracted fields or answers/claims/citations.
+# Counting these tables only ever reported an empty database after a
+# successful ingest, so the Ops presentation omits them instead of claiming
+# live corpus state that does not exist there.
+_LEGACY_RELATIONAL_TABLES = frozenset(
+    {
+        "answers",
+        "chunks",
+        "citations",
+        "claims",
+        "documents",
+        "extracted_fields",
+        "review_items",
+    }
+)
+_LEGACY_RELATIONAL_DETAIL = (
+    "Relational tables are not populated on the active ingest/query path "
+    "(disk JSON plus Qdrant/BM25 are authoritative), so legacy relational "
+    "tables are omitted instead of being reported as an empty live database."
+)
+
+
+def _without_legacy_relational_tables(
+    relational: RelationalIndexStatus,
+) -> RelationalIndexStatus:
+    """Drop legacy relational tables from the live index presentation."""
+    if relational.is_fallback:
+        return relational
+    tables = [
+        table for table in relational.tables if table.name not in _LEGACY_RELATIONAL_TABLES
+    ]
+    if len(tables) == len(relational.tables):
+        return relational
+    return RelationalIndexStatus(
+        dialect=relational.dialect,
+        tables=tables,
+        total_rows=sum(table.row_count for table in tables),
+        is_fallback=False,
+        detail=_LEGACY_RELATIONAL_DETAIL,
+    )
 
 # Resolve shared services through the aggregation module at call time so tests
 # that rebind ``routers.api.<name>`` are honoured.
@@ -134,6 +178,10 @@ async def health_check(
     return {
         **response,
         "graph": _graph_status(),
+        # Non-admin storage summary on this already user-accessible response:
+        # backend mode only (never paths or secrets) beside the tenant-scoped
+        # live counts below, which any authenticated user already receives.
+        "vector_backend": get_settings().vector_backend,
         # Live count, same source as /v1/documents - a boot-time snapshot went stale on ingest.
         "storage_documents": len(
             await asyncio.to_thread(ingestion_pipeline.get_documents, tenant_id=tenant_id)
@@ -166,6 +214,7 @@ async def get_index_status(tenant_id: str = Depends(require_admin)):
             retriever=retriever,
             db=db,
         )
+    status.relational = _without_legacy_relational_tables(status.relational)
     return OpsIndexStatus(**status.model_dump(), storage=_storage_layout())
 
 
