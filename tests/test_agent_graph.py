@@ -5,7 +5,12 @@ import pytest
 from packages.core.errors import ProviderError
 from packages.core.models import Chunk
 from services.ingestion.graph_store import KnowledgeGraphStore
-from services.rag_engine.agent.graph import _format_graph_facts, build_rag_agent_graph
+from services.rag_engine.agent.graph import (
+    RETRY_TOP_K_CAP,
+    _format_graph_facts,
+    _retry_top_k,
+    build_rag_agent_graph,
+)
 from services.rag_engine.retrieval.hybrid import HybridRetriever, RankedChunk, RetrievalResult
 from services.rag_engine.verification import VerificationResult
 from tests.fakes import FakeEmbedder, FakeLLM, make_vector_store
@@ -516,3 +521,62 @@ def test_graph_fact_prompt_is_limited_to_five_grounded_edges():
     assert "Source 4" in prompt_section
     assert "Source 5" not in prompt_section
     assert "source chunk IDs: c-1" in prompt_section
+
+
+def test_retry_top_k_doubles_but_never_exceeds_cap():
+    # Default/requested base 5: 5 -> 10 -> 10 (the 2-cycle golden retry
+    # 5 -> 10 is unchanged; a third cycle no longer reaches 20).
+    assert _retry_top_k(5, 5) == 10
+    assert _retry_top_k(5, 10) == RETRY_TOP_K_CAP == 10
+    assert _retry_top_k(3, 3) == 6
+    assert _retry_top_k(3, 6) == 10
+    # An explicitly broad base never shrinks on retry.
+    assert _retry_top_k(15, 15) == 15
+    assert _retry_top_k(20, 20) == 20
+
+
+@pytest.mark.asyncio
+async def test_three_cycle_run_caps_top_k_and_dedupes_chunk_ids():
+    pool = [
+        Chunk(id=f"c{i}", document_id="d-cap", text=f"Qdrant chunk {i} unrelated note.")
+        for i in range(30)
+    ]
+
+    class WideRetriever:
+        def __init__(self):
+            self.top_ks: list[int] = []
+
+        def retrieve(self, query, top_k=5, tenant_id="default", debug=False, **kwargs):
+            self.top_ks.append(top_k)
+            # Duplicate every chunk: dedupe must happen before the top_k slice.
+            ranked = [
+                RankedChunk(chunk, index + 1, {"dense": 0.1, "bm25": 0.0, "final": 0.1})
+                for index, chunk in enumerate(pool)
+                for _ in range(2)
+            ]
+            return RetrievalResult(query, top_k, ranked, timings_ms={"total": 1.0})
+
+    retriever = WideRetriever()
+    graph = build_rag_agent_graph(
+        retriever, KnowledgeGraphStore(in_memory=True), llm_client=FakeLLM(content="unused")
+    )
+    result = await graph.ainvoke(
+        {
+            "query": "What does Qdrant store?",
+            "current_search_query": "What does Qdrant store?",
+            "retrieved_chunks": [],
+            "entities": [],
+            "draft_answer": "",
+            "cycle_count": 0,
+            "max_cycles": 3,
+            "is_refusal": False,
+            "tenant_id": "test",
+        },
+        config={"configurable": {"top_k": 5}},
+    )
+
+    assert result["cycle_count"] == 3
+    assert retriever.top_ks == [5, 10, 10]
+    chunk_ids = [chunk.chunk_id for chunk in result["retrieved_chunks"]]
+    assert len(chunk_ids) == 10
+    assert len(chunk_ids) == len(set(chunk_ids))

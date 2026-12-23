@@ -32,6 +32,11 @@ from services.rag_engine.verification import (
 logger = logging.getLogger("meridian.rag_engine.agent")
 MIN_TOP_K = 1
 MAX_TOP_K = 20
+# Broadened retries double the effective top_k but never past this cap,
+# unless the caller explicitly requested a larger base top_k. With the
+# default/requested base of 5 the sequence is 5 -> 10 -> 10 (not 20), so a
+# 2-cycle golden run, whose only retry is 5 -> 10, is unchanged.
+RETRY_TOP_K_CAP = 10
 MAX_GRAPH_FACTS = 5
 _REFORMULATE_PROMPT = (
     "Rewrite the source question as one concise, keyword-rich search query (at most 12 words). Preserve proper nouns, "
@@ -51,6 +56,32 @@ def resolve_retrieval_breadth(config: RunnableConfig | None) -> tuple[int, int]:
     requested_top_k = _positive_int(configurable.get("top_k"))
     top_k = min(max(requested_top_k or default_retrieval_top_k(), MIN_TOP_K), MAX_TOP_K)
     return top_k, top_k
+
+
+def _retry_top_k(base_top_k: int, current_top_k: int) -> int:
+    """Next broadened top_k: double the current value, capped.
+
+    The cap is ``max(RETRY_TOP_K_CAP, base_top_k)`` (itself clamped to
+    ``MAX_TOP_K``), so an explicitly broad base (e.g. 15 or 20) never
+    shrinks on retry while the default base (5) never exceeds 10.
+    """
+    base = min(max(_positive_int(base_top_k) or MIN_TOP_K, MIN_TOP_K), MAX_TOP_K)
+    current = min(max(_positive_int(current_top_k) or base, MIN_TOP_K), MAX_TOP_K)
+    cap = min(MAX_TOP_K, max(RETRY_TOP_K_CAP, base))
+    return min(current * 2, cap)
+
+
+def _unique_search_results(sources: list[SearchResult]) -> list[SearchResult]:
+    """Dedupe by chunk_id, preserving first (highest-ranked) occurrence."""
+    seen: set[str] = set()
+    unique: list[SearchResult] = []
+    for source in sources:
+        if source.chunk_id:
+            if source.chunk_id in seen:
+                continue
+            seen.add(source.chunk_id)
+        unique.append(source)
+    return unique
 
 
 def _to_search_result(ranked: RankedChunk) -> SearchResult:
@@ -269,6 +300,11 @@ def build_rag_agent_graph(
         cycle = state.get("cycle_count", 0) + 1
         configured_top_k, _ = resolve_retrieval_breadth(config)
         top_k = min(max(state.get("retry_top_k", configured_top_k), MIN_TOP_K), MAX_TOP_K)
+        if state.get("cycle_count", 0) > 0:
+            # A retry retrieve must respect the same cap as reformulate_node,
+            # even if retry_top_k was seeded above it.
+            cap = min(MAX_TOP_K, max(RETRY_TOP_K_CAP, configured_top_k))
+            top_k = min(top_k, cap)
         started = time.perf_counter()
         retrieve_options = {
             "top_k": top_k,
@@ -280,7 +316,12 @@ def build_rag_agent_graph(
         if state.get("session_id"):
             retrieve_options["session_id"] = state.get("session_id")
         result = retriever.retrieve(query, **retrieve_options)
-        sources = [_to_search_result(ranked) for ranked in result.chunks[:top_k]]
+        # Replace semantics: this cycle's sources supersede the previous
+        # cycle's (no accumulation across cycles), deduped by chunk_id and
+        # sliced to the (capped) effective top_k after dedupe.
+        sources = _unique_search_results(
+            [_to_search_result(ranked) for ranked in result.chunks]
+        )[:top_k]
         entities: list[Entity] = []
         graph_context: list[dict[str, Any]] = []
 
@@ -556,7 +597,9 @@ def build_rag_agent_graph(
         )
         return {
             "draft_answer": draft,
-            "retrieved_chunks": [SearchResult.model_validate(item) for item in selected_chunks],
+            "retrieved_chunks": _unique_search_results(
+                [SearchResult.model_validate(item) for item in selected_chunks]
+            ),
             "answer_status": "refused" if is_model_refusal else "answered",
             "verification_result": None,
             "is_refusal": is_model_refusal,
@@ -628,7 +671,7 @@ def build_rag_agent_graph(
         )
         next_top_k = state.get("retry_top_k", top_k)
         if not use_llm_reformulation:
-            next_top_k = min(max(next_top_k * 2, MIN_TOP_K), MAX_TOP_K)
+            next_top_k = _retry_top_k(top_k, next_top_k)
         if use_llm_reformulation:
             try:
                 if reformulate_fn:
@@ -643,7 +686,7 @@ def build_rag_agent_graph(
                     type(exc).__name__,
                 )
                 rewritten = query
-                next_top_k = min(max(next_top_k * 2, MIN_TOP_K), MAX_TOP_K)
+                next_top_k = _retry_top_k(top_k, next_top_k)
         else:
             rewritten = query
         rewritten = str(rewritten).strip() or query
