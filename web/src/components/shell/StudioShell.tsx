@@ -13,7 +13,6 @@ import {
   ArrowUpRight,
   Building2,
   Check,
-  ChevronDown,
   Command,
   Gauge,
   KeyRound,
@@ -300,29 +299,21 @@ function HealthPill({
   );
 }
 
-function TenantChip({
-  tenantId,
-  onOpen,
-}: {
-  tenantId: string;
-  onOpen: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-}) {
+function TenantChip({ tenantId }: { tenantId: string }) {
+  /* Read-only, like Settings: the tenant is assigned by the server from the
+     API key, so the top-bar badge offers no switch affordance. */
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      title={`Tenant scope: ${tenantId}`}
-      className="group relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-hairline bg-elevated/70 px-2.5 text-xs font-medium text-ink-muted shadow-hairline backdrop-blur-xl transition-colors before:absolute before:-inset-1 before:content-[''] hover:border-accent/30 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+    <span
+      role="status"
+      aria-label={`Active tenant ${tenantId}, assigned by the server from your API key`}
+      title={`Tenant scope: ${tenantId} · assigned by the server from your API key`}
+      className="relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-hairline bg-elevated/70 px-2.5 text-xs font-medium text-ink-muted shadow-hairline backdrop-blur-xl"
     >
       <Building2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
       <span className="hidden max-w-[8.5rem] truncate font-mono text-[11px] tracking-tight sm:block">
         {tenantId}
       </span>
-      <ChevronDown
-        className="hidden h-3 w-3 shrink-0 opacity-40 transition-opacity group-hover:opacity-80 sm:block"
-        strokeWidth={2.2}
-      />
-    </button>
+    </span>
   );
 }
 
@@ -1097,10 +1088,7 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
           <div className="flex min-w-0 shrink items-center justify-end gap-1 sm:gap-2">
             <HealthPill health={health} onRefresh={health.refresh} />
             <span aria-hidden="true" className="hidden h-4 w-px bg-hairline sm:block" />
-            <TenantChip
-              tenantId={tenantId}
-              onOpen={(event) => openPalette('tenant', event.currentTarget)}
-            />
+            <TenantChip tenantId={tenantId} />
             <ThemeToggle />
             <PaletteTrigger
               isMac={isMac}

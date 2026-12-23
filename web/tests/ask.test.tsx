@@ -205,6 +205,11 @@ describe('fresh Ask mount', () => {
     for (const label of ['Ask', 'Vault', 'Ops', 'Settings']) {
       expect(dock?.querySelector(`button[aria-label="${label}"]`)).not.toBeNull();
     }
+
+    // Tenant badge is a read-only span, never a button/dropdown trigger.
+    const tenantBadge = document.querySelector('[aria-label^="Active tenant"]');
+    expect(tenantBadge?.tagName).toBe('SPAN');
+    expect(document.querySelector('button[title^="Tenant scope"]')).toBeNull();
   });
 });
 
