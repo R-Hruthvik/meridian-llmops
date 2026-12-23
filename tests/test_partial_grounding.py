@@ -50,6 +50,12 @@ def test_prompt_requires_partial_answers_instead_of_blanket_refusal():
     assert "do not refuse the whole question" in SYSTEM_PROMPT
     # The exact refusal sentence remains the no-support-at-all outcome.
     assert f'reply exactly: "{INSUFFICIENT}"' in SYSTEM_PROMPT
+    # Numbered sub-part handling: enumerate, answer each supported one,
+    # and use one explicit sentence for the unsupported ones.
+    assert "first list its numbered sub-parts" in SYSTEM_PROMPT
+    assert "check each numbered sub-part against the sources" in SYSTEM_PROMPT
+    assert "answer every supported sub-part in order with citations" in SYSTEM_PROMPT
+    assert "exactly one explicit sentence naming them" in SYSTEM_PROMPT
 
 
 @pytest.mark.asyncio
@@ -135,3 +141,40 @@ async def test_persistent_insufficiency_exhausts_cycles_without_generation():
     assert result["answer_status"] == "insufficient_context"
     assert result["draft_answer"] == INSUFFICIENT
     assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_partial_answer_is_terminal_not_retried_as_refusal():
+    chunk = Chunk(id="c1", document_id="d1", text="Qdrant stores vectors.")
+    client = FakeLLM(
+        content="The sources do not cover who founded Qdrant. Qdrant stores vectors [1]."
+    )
+    graph = _graph([(chunk, {"dense": 0.9, "bm25": 0.0, "final": 0.9})], client)
+
+    result = await graph.ainvoke(
+        _state("What does Qdrant store and who founded it?", max_cycles=2),
+        config={"configurable": {"top_k": 1}},
+    )
+
+    assert result["cycle_count"] == 1
+    assert result["answer_status"] == "answered"
+    assert result["is_refusal"] is False
+    assert len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_model_refusal_retries_until_max_cycles_then_refused():
+    chunk = Chunk(id="c1", document_id="d1", text="Qdrant stores vectors.")
+    client = FakeLLM(content=INSUFFICIENT)
+    graph = _graph([(chunk, {"dense": 0.9, "bm25": 0.0, "final": 0.9})], client)
+
+    result = await graph.ainvoke(
+        _state("What does Qdrant store and who founded it?", max_cycles=2),
+        config={"configurable": {"top_k": 1}},
+    )
+
+    assert result["cycle_count"] == 2
+    assert result["answer_status"] == "refused"
+    assert result["is_refusal"] is True
+    assert result["draft_answer"] == INSUFFICIENT
+    assert len(client.calls) == 2
