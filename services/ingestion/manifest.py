@@ -8,6 +8,7 @@ from packages.core.settings import Settings
 from services.ingestion.chunker import CHUNKER_VERSION
 from services.ingestion.parsers.base import NORMALIZER_VERSION, PARSER_VERSION
 from services.ingestion.storage import DocumentStorageManager, get_default_storage_root
+from services.ingestion.vector_store import LEGACY_POINT_ID_SCHEME, POINT_ID_SCHEME
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class IndexManifest:
     chunk_count: int
     parser_version: str = PARSER_VERSION
     normalizer_version: str = NORMALIZER_VERSION
+    point_id_scheme: str = POINT_ID_SCHEME
 
 
 @dataclass(frozen=True)
@@ -32,7 +34,11 @@ def read_manifest(storage_root: Path | str | None = None) -> IndexManifest | Non
     path = root / "index_manifest.json"
     if not path.exists():
         return None
-    return IndexManifest(**json.loads(path.read_text(encoding="utf-8")))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    # Manifests written before tenant-namespaced point ids carry no scheme;
+    # they describe a legacy index until a reindex rewrites them.
+    data.setdefault("point_id_scheme", LEGACY_POINT_ID_SCHEME)
+    return IndexManifest(**data)
 
 
 def write_manifest(storage_root: Path | str, manifest: IndexManifest) -> None:
@@ -52,6 +58,7 @@ def check_consistency(
     chunker_version: str = CHUNKER_VERSION,
     parser_version: str = PARSER_VERSION,
     normalizer_version: str = NORMALIZER_VERSION,
+    point_id_scheme: str = POINT_ID_SCHEME,
 ) -> ConsistencyReport:
     reasons: list[str] = []
     if qdrant_count is None:
@@ -85,6 +92,10 @@ def check_consistency(
         if manifest.normalizer_version != normalizer_version:
             reasons.append(
                 f"normalizer version mismatch: {manifest.normalizer_version} != {normalizer_version}"
+            )
+        if manifest.point_id_scheme != point_id_scheme:
+            reasons.append(
+                f"point_id_scheme mismatch: {manifest.point_id_scheme} != {point_id_scheme}"
             )
         if manifest.chunk_count != disk_count:
             reasons.append(f"count mismatch: manifest={manifest.chunk_count}, disk={disk_count}")

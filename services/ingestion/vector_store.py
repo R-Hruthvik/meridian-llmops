@@ -177,9 +177,12 @@ class QdrantChunkStore:
 
         Whole-document writes (no ``document_counts``) replace each document:
         stale points from a previous ingest are removed after the new points are
-        written, so a re-ingest cannot leave old chunks behind. Reindex writes
-        resumable batches and supplies cumulative document_counts for the prefix
-        already committed, so it never reconciles a whole document.
+        written, so a re-ingest cannot leave old chunks behind. Points written
+        under the pre-tenant scheme are stale by construction (their ids are
+        never expected) and are purged here, so re-ingesting one document
+        migrates it. Reindex writes resumable batches and supplies cumulative
+        document_counts for the prefix already committed, so it never
+        reconciles a whole document.
         """
         if not chunks:
             if len(vectors):
@@ -212,6 +215,9 @@ class QdrantChunkStore:
                 if document_counts is None:
                     records = self._records(self._filter(tenant, document))
                     expected_points = {point_id(chunk_id, tenant) for chunk_id in expected_chunks}
+                    # Legacy (un-namespaced) ids for this tenant/document are never
+                    # expected, so they are purged as stale; the tenant/document
+                    # filter keeps other tenants' points out of this deletion.
                     stale = [record.id for record in records if str(record.id) not in expected_points]
                     if stale:
                         result = self.client.delete(
