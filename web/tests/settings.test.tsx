@@ -339,6 +339,14 @@ describe('settings normalizers', () => {
     expect(normalizeLLMSettings('nope')).toBeNull();
   });
 
+  it('includes Mock as an always-configured offline provider card', () => {
+    const providers = normalizeProviders(PROVIDERS_PAYLOAD, normalizeLLMSettings(SETTINGS_PAYLOAD));
+    const mock = providers.find((provider) => provider.id === 'mock');
+    expect(mock).toBeDefined();
+    expect(mock?.label).toBe('Mock');
+    expect(mock?.configured).toBe(true);
+  });
+
   it('normalizes both provider inventory shapes into 7 canonical cards', () => {
     const fromArray = normalizeProviders(PROVIDERS_PAYLOAD, normalizeLLMSettings(SETTINGS_PAYLOAD));
     expect(fromArray).toHaveLength(PROVIDERS.length);
@@ -357,9 +365,14 @@ describe('settings normalizers', () => {
     expect(fromRecord.find((provider) => provider.id === 'groq')?.configured).toBe(true);
 
     const wrapped = normalizeProviders({ providers: PROVIDERS_PAYLOAD }, null);
-    expect(wrapped.filter((provider) => provider.configured)).toHaveLength(3);
+    expect(wrapped.filter((provider) => provider.configured)).toHaveLength(4); // 3 payload + Mock
 
-    expect(normalizeProviders(null, null).every((provider) => provider.configured === false)).toBe(true);
+    // With no payload, every provider is unconfigured except always-on Mock.
+    expect(
+      normalizeProviders(null, null).every(
+        (provider) => provider.configured === (provider.id === 'mock'),
+      ),
+    ).toBe(true);
   });
 
   it('extracts discovered models from either response shape', () => {
@@ -419,14 +432,14 @@ describe('SettingsView', () => {
     const grid = document.querySelector('[aria-label="Provider selector"]');
     expect(grid).not.toBeNull();
     const cards = Array.from(grid?.querySelectorAll('button') ?? []);
-    expect(cards).toHaveLength(7);
+    expect(cards).toHaveLength(8);
 
     const text = document.body.textContent ?? '';
     expect(text).toContain('Anthropic');
     expect(text).toContain('OpenRouter');
     expect(text).toContain('Ollama');
     expect(text).toContain('active');
-    expect(cards.filter((card) => card.textContent?.includes('Configured')).length).toBe(3);
+    expect(cards.filter((card) => card.textContent?.includes('Configured')).length).toBe(4);
 
     const openaiCard = cards.find((button) => button.textContent?.includes('OpenAI'));
     expect(openaiCard?.getAttribute('aria-pressed')).toBe('true');
@@ -605,7 +618,7 @@ describe('SettingsView', () => {
     expect(call?.init?.method).toBe('POST');
   });
 
-  it('stores and clears the client API key and tenant scope', async () => {
+  it('stores and clears the client API key override; tenant is read-only server-assigned', async () => {
     mount(<SettingsView />);
     await waitFor(() => document.body.textContent?.includes('openai') === true, 'settings loaded');
 
@@ -620,11 +633,11 @@ describe('SettingsView', () => {
     expect(field('Client API key').value).toBe('');
     expect(field('Client API key').type).toBe('password');
 
-    await typeInto(field('Tenant id'), 'acme-prod');
-    await click(findButton('Apply tenant'));
-    await flush(2);
-    expect(window.localStorage.getItem(STORAGE_KEYS.tenantId)).toBe('acme-prod');
-    expect(document.body.textContent).toContain('Tenant scope set to "acme-prod"');
+    // Tenant is server-assigned from the API key: display only, no input/apply.
+    expect(document.querySelector('input[aria-label="Tenant id"]')).toBeNull();
+    expect(document.body.textContent).toContain('server-assigned from your API key');
+    expect(document.body.textContent).toContain('Active tenant');
+    expect(document.body.textContent).not.toContain('Apply tenant');
 
     await click(findButton('Clear client API key'));
     await flush(2);
