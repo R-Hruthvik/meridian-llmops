@@ -259,3 +259,52 @@ def test_format_budgets_do_not_leak_between_documents():
     # MD target is 350 tokens, so the two 200-token paragraphs split into two chunks.
     # Inheriting the PDF budget (400) would merge them into one.
     assert len(chunks) == 2
+
+
+def test_markdown_empty_anchor_headings_fall_back_to_real_headings():
+    """Empty anchors like ``[](#how-to...)`` must not leak into heading_path."""
+    from services.ingestion.parsers.md import parse_markdown
+
+    def body(prefix: str) -> str:
+        return " ".join(f"{prefix}{index}" for index in range(80))
+
+    parsed = parse_markdown(
+        "# [](#how-to-get-started-with-qdrant-local) How to Get Started\n\n"
+        f"{body('start')}\n\n"
+        "## [](##) Setup Steps\n\n"
+        f"{body('setup')}\n\n"
+        "## [](##only-anchor)\n\n"
+        f"{body('tail')}\n"
+    )
+
+    assert parsed.title == "How to Get Started"
+    assert [b.text for b in parsed.blocks if b.kind == "heading"] == [
+        "How to Get Started",
+        "Setup Steps",
+    ]
+
+    chunks = TokenAwareChunker(
+        target_tokens=100, max_tokens=150, overlap_tokens=0
+    ).chunk_document(parsed, doc_id="anchor-doc", source="anchors.md", source_format="md")
+
+    assert chunks
+    assert all("[](" not in (chunk.metadata["heading_path"] or "") for chunk in chunks)
+    paths = [chunk.metadata["heading_path"] for chunk in chunks]
+    assert "How to Get Started" in paths
+    assert "How to Get Started > Setup Steps" in paths
+    # The anchor-only heading adds nothing: its body stays under the nearest real heading.
+    assert paths[-1] == "How to Get Started > Setup Steps"
+
+
+def test_chunker_anchor_only_heading_without_previous_heading_is_empty():
+    parsed = make_parsed(
+        [
+            Block(kind="heading", text="[](##only-anchor)", level=1),
+            Block(kind="paragraph", text="Body text with enough words to chunk. " * 5),
+        ]
+    )
+
+    chunks = TokenAwareChunker().chunk_document(parsed, doc_id="d1", source="anchors.md")
+
+    assert chunks[0].section_heading is None
+    assert chunks[0].metadata["heading_path"] == ""

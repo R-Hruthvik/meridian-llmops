@@ -14,6 +14,7 @@ from services.ingestion.parsers.base import (  # noqa: F401
     NORMALIZER_VERSION,
     PARSER_VERSION,
     ParsedDocument,
+    clean_heading_text,
 )
 
 # Per-format chunking parameters (target_tokens, max_tokens, overlap_tokens)
@@ -201,6 +202,9 @@ class TokenAwareChunker:
         for block in parsed.blocks:
             tokens = count_tokens(block.text)
             if block.kind == "heading":
+                cleaned_heading = clean_heading_text(block.text)
+                if not cleaned_heading:
+                    continue
                 # Flush at top-level boundaries when the chunk is already substantial.
                 if (
                     block.level is not None
@@ -210,7 +214,7 @@ class TokenAwareChunker:
                     flush()
                 level = block.level if block.level is not None else 1
                 heading_chain = [(lvl, text) for lvl, text in heading_chain if lvl < level]
-                heading_chain.append((level, block.text))
+                heading_chain.append((level, cleaned_heading))
                 continue
 
             if tokens > max_tokens:
