@@ -51,7 +51,11 @@ import {
   STAGGER_ITEM,
 } from '../../core/motion';
 import type { QueryResponse, SearchResult, VerificationSummary } from '../../core/types';
-import EvidenceLens, { verificationLabel, verificationTone } from './EvidenceLens';
+import EvidenceLens, {
+  citationIndices,
+  verificationLabel,
+  verificationTone,
+} from './EvidenceLens';
 import PipelinePulse from './PipelinePulse';
 import {
   CONTROL_LIMITS,
@@ -833,6 +837,9 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
   const streaming = message.status === 'streaming';
   const model = response?.serving.model ?? response?.serving_model ?? null;
   const latency = message.elapsedMs ?? null;
+  const citedCount = [...citationIndices(message.content)].filter(
+    (index) => index >= 1 && index <= sources.length,
+  ).length;
 
   return (
     <motion.div
@@ -919,7 +926,11 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
         <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2.5">
           <LensButton
             icon={Files}
-            label={`Evidence · ${sources.length}`}
+            label={
+              citedCount > 0 && sources.length > 0
+                ? `Evidence · ${citedCount} cited · ${sources.length} retrieved`
+                : `Evidence · ${sources.length}`
+            }
             onClick={() => onOpenLens(message.id, 'cited')}
             accent
           />

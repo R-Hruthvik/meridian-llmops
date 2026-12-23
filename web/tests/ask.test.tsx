@@ -13,7 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { AuthProvider } from '../src/core/auth';
 import { AskView, renderAnswerMarkdown, verificationPillLabel } from '../src/features/ask/AskView';
-import EvidenceLens, { citationIndices, verificationLabel } from '../src/features/ask/EvidenceLens';
+import EvidenceLens, {
+  citationIndices,
+  rrfCeiling,
+  verificationLabel,
+} from '../src/features/ask/EvidenceLens';
 import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
   buildRetrievePayload,
@@ -204,6 +208,13 @@ describe('formatting helpers', () => {
     expect(pluralize(1, 'cycle')).toBe('1 cycle');
     expect(pluralize(2, 'cycle')).toBe('2 cycles');
     expect(pluralize(1, 'collection')).toBe('1 collection');
+  });
+
+  it('normalizes RRF against the 2/(k+1) ceiling, defaulting k to 60', () => {
+    expect(rrfCeiling(60)).toBeCloseTo(2 / 61, 10);
+    expect(rrfCeiling(null)).toBeCloseTo(2 / 61, 10);
+    expect(rrfCeiling(undefined)).toBeCloseTo(2 / 61, 10);
+    expect(rrfCeiling(10)).toBeCloseTo(2 / 11, 10);
   });
 
   it('labels an unchecked verdict as not checked, never as ok', () => {
@@ -942,7 +953,7 @@ describe('component rendering', () => {
     );
     expect(markup).toContain('show their work');
     expect(markup).toContain('aria-label="Ask Meridian a question"');
-    expect(markup).toContain('8 chunks');
+    expect(markup).toContain('5 chunks');
     expect(markup).toContain('Remediation window');
     expect(markup).toContain('Ask Meridian a question');
   });
@@ -964,6 +975,42 @@ describe('component rendering', () => {
     );
     expect(citationIndices('no markers here').size).toBe(0);
     expect(citationIndices('[0] is not a citation').size).toBe(0);
+  });
+
+  it('highlights whole query tokens only, never substrings of other words', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const hostRoot = createRoot(host);
+    const source = {
+      ...CHUNK,
+      text: 'The stores restores stored goods daily.',
+      scores: { rrf: 0.016, rerank: null },
+    };
+
+    act(() => {
+      hostRoot.render(
+        <EvidenceLens
+          open
+          onClose={() => undefined}
+          tab="cited"
+          onTabChange={() => undefined}
+          sources={normalizeSearchResults([source])}
+          verification={null}
+          query="stores goods"
+          answerText="Goods are stored [1]."
+        />,
+      );
+    });
+
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Evidence lens"]');
+    const marks = [...(dialog?.querySelectorAll('mark') ?? [])].map((mark) => mark.textContent);
+    expect(marks).toEqual(['stores', 'goods']);
+    // Null rerank scores render no chip; the rrf bar is ceiling-normalized.
+    expect(dialog?.textContent).not.toContain('rerank');
+    expect(dialog?.textContent).toContain('rrf');
+
+    act(() => hostRoot.unmount());
+    host.remove();
   });
 
   it('portals the lens outside any transformed ancestor', async () => {
@@ -1108,7 +1155,7 @@ describe('retrieval lab contract', () => {
   it('builds the override payload the API accepts', () => {
     expect(buildRetrievePayload('  q  ', DEFAULT_RETRIEVAL_OVERRIDES)).toEqual({
       query: 'q',
-      top_k: 8,
+      top_k: 5,
       debug: true,
     });
 
@@ -1181,7 +1228,7 @@ describe('retrieval lab contract', () => {
     expect(url).toBe('/v1/retrieve');
     expect(JSON.parse(String(init.body))).toEqual({
       query: 'remediation window',
-      top_k: 8,
+      top_k: 5,
       debug: true,
     });
 

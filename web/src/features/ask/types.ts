@@ -78,7 +78,7 @@ export interface AskControls {
 }
 
 export const DEFAULT_ASK_CONTROLS: AskControls = {
-  top_k: 8,
+  top_k: 5,
   max_cycles: 3,
   enforce_guardrails: true,
 };
@@ -448,7 +448,7 @@ export interface RetrievalOverrides {
 }
 
 export const DEFAULT_RETRIEVAL_OVERRIDES: RetrievalOverrides = {
-  top_k: 8,
+  top_k: 5,
   expand: false,
   adjacent_window: 1,
   rerank: null,

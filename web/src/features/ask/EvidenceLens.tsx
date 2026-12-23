@@ -93,6 +93,13 @@ function scorePercent(score: number): number {
   return Math.max(0, Math.min(100, Math.round(scaled)));
 }
 
+/** Max attainable RRF score: a chunk ranked first by both retrievers. */
+export function rrfCeiling(rrfK: number | null | undefined): number {
+  const k =
+    typeof rrfK === 'number' && Number.isFinite(rrfK) && rrfK > 0 ? rrfK : 60;
+  return 2 / (k + 1);
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -109,7 +116,10 @@ function HighlightedText({ text, query }: { text: string; query: string }): Reac
 
   const parts = useMemo(() => {
     if (terms.size === 0) return null;
-    const pattern = new RegExp(`(${[...terms].map(escapeRegExp).join('|')})`, 'gi');
+    // Word boundaries + longest-first: "stores" must not light up the
+    // "store" inside other words, and vice versa.
+    const ordered = [...terms].sort((a, b) => b.length - a.length);
+    const pattern = new RegExp(`\\b(${ordered.map(escapeRegExp).join('|')})\\b`, 'gi');
     return text.split(pattern);
   }, [text, terms]);
 
@@ -130,8 +140,11 @@ function HighlightedText({ text, query }: { text: string; query: string }): Reac
 /* Small primitives                                                           */
 /* -------------------------------------------------------------------------- */
 
-function ScoreBar({ score }: { score: number }) {
-  const percent = scorePercent(score);
+function ScoreBar({ score, ceiling }: { score: number; ceiling?: number }) {
+  const percent =
+    ceiling !== undefined && ceiling > 0 && Number.isFinite(score)
+      ? Math.max(0, Math.min(100, Math.round((score / ceiling) * 100)))
+      : scorePercent(score);
   return (
     <div className="flex items-center gap-2">
       <div className="h-1 flex-1 overflow-hidden rounded-full bg-subtle">
@@ -251,12 +264,21 @@ interface ChunkCardProps {
   query: string;
   highlighted?: boolean;
   flagged?: boolean;
+  /** Effective RRF constant for this result set; defaults to 60. */
+  rrfK?: number | null;
 }
 
 /** Scores worth surfacing first: the fused result, then each retrieval stage. */
 const SCORE_ORDER = ['final', 'dense', 'bm25', 'rrf', 'rerank'] as const;
 
-function ChunkCard({ result, index, query, highlighted = false, flagged = false }: ChunkCardProps) {
+function ChunkCard({
+  result,
+  index,
+  query,
+  highlighted = false,
+  flagged = false,
+  rrfK = null,
+}: ChunkCardProps) {
   const [expanded, setExpanded] = useState(false);
   const rank = result.rank ?? index + 1;
   const isLong = result.text.length > 460;
@@ -266,6 +288,8 @@ function ChunkCard({ result, index, query, highlighted = false, flagged = false 
       return position === -1 ? SCORE_ORDER.length : position;
     };
     return Object.entries(result.scores)
+      // Absent/null stage scores (e.g. no rerank run) render no chip at all.
+      .filter(([, value]) => value !== null && value !== undefined && value !== '')
       .sort(([left], [right]) => order(left) - order(right))
       .slice(0, 5);
   }, [result.scores]);
@@ -314,7 +338,12 @@ function ChunkCard({ result, index, query, highlighted = false, flagged = false 
       </div>
 
       <div className="mt-2">
-        <ScoreBar score={result.score} />
+        <ScoreBar
+          score={result.score}
+          ceiling={
+            result.retrieval_method.toLowerCase() === 'rrf' ? rrfCeiling(rrfK) : undefined
+          }
+        />
       </div>
 
       <p
@@ -342,14 +371,23 @@ function ChunkCard({ result, index, query, highlighted = false, flagged = false 
 
       {scoreEntries.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-1 border-t border-hairline pt-2">
-          {scoreEntries.map(([key, value]) => (
-            <span
-              key={key}
-              className="rounded-[5px] bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted"
-            >
-              {key} {typeof value === 'number' ? value.toFixed(3) : String(value)}
-            </span>
-          ))}
+          {scoreEntries.map(([key, value]) =>
+            key === 'rrf' && typeof value === 'number' ? (
+              <span key={key} className="flex w-full items-center gap-2">
+                <span className="shrink-0 font-mono text-[9.5px] text-ink-faint">rrf</span>
+                <span className="min-w-0 flex-1">
+                  <ScoreBar score={value} ceiling={rrfCeiling(rrfK)} />
+                </span>
+              </span>
+            ) : (
+              <span
+                key={key}
+                className="rounded-[5px] bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted"
+              >
+                {key} {typeof value === 'number' ? value.toFixed(3) : String(value)}
+              </span>
+            ),
+          )}
         </div>
       ) : null}
 
@@ -749,7 +787,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
               aria-label="Rerank override"
               className="rounded-[5px] border border-hairline bg-elevated px-1 py-[2px] font-mono text-[10px] text-ink outline-none focus:border-accent/40"
             >
-              <option value="default">default</option>
+              <option value="default">default (off)</option>
               <option value="on">on</option>
               <option value="off">off</option>
             </select>
@@ -823,7 +861,13 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
       {state.results.length > 0 ? (
         <div className="flex flex-col gap-2">
           {state.results.map((result, index) => (
-            <ChunkCard key={`${result.chunk_id}-${index}`} result={result} index={index} query={query} />
+            <ChunkCard
+              key={`${result.chunk_id}-${index}`}
+              result={result}
+              index={index}
+              query={query}
+              rrfK={state.params.rrf_k}
+            />
           ))}
         </div>
       ) : null}
