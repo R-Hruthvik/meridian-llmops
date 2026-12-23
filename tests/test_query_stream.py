@@ -388,6 +388,24 @@ def test_stream_done_frame_carries_full_query_response(monkeypatch):
     assert isinstance(payload["timings_ms"]["retrieve"], (int, float))
 
 
+def test_stream_and_unary_agree_on_verification_fields(monkeypatch):
+    _install_answer_graph(monkeypatch, "Meridian streams answers over SSE [1].")
+    payload = {"query": "How does Meridian stream answers?", "top_k": 3}
+    with TestClient(app) as client:
+        unary = client.post("/v1/query", headers=AUTH, json=payload).json()
+        streamed = _frames(
+            client.post("/v1/query/stream", headers=AUTH, json=payload)
+        )[-1][1]
+
+    for field in ("verified", "answer_status", "refusal"):
+        assert streamed[field] == unary[field]
+    for field in ("status", "scope"):
+        assert streamed["verification"][field] == unary["verification"][field]
+    assert unary["verified"] is False
+    assert unary["verification"]["status"] == "citations_ok"
+    assert unary["verification"]["scope"] == "format_and_numeric_consistency"
+
+
 def test_stream_done_frame_insufficient_context_offline(monkeypatch):
     from services.rag_engine import app as app_module
 
@@ -454,6 +472,9 @@ def test_stream_never_leaks_blocked_output(monkeypatch):
     assert done["answer"] == "[CONTENT_REMOVED_DUE_TO_COMPLIANCE_POLICY]"
     assert done["answer_status"] == "refused"
     assert done["refusal"] is True
+    assert done["verified"] is False
+    assert done["verification"]["status"] == "unchecked"
+    assert done["verification"]["scope"] == "unchecked"
 
 
 def test_stream_blocks_policy_phrase_split_across_deltas(monkeypatch):
