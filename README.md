@@ -25,23 +25,23 @@ flowchart LR
 
 Dense vectors are stored in Qdrant; disk records retain chunk text and metadata for ingestion state and BM25. Neo4j graph storage/context is optional and disabled by default. LiteLLM is an optional provider gateway; direct provider configuration is also supported.
 
-Compose binds service ports to `127.0.0.1` for local access. The app image defaults to `APP_ENV=production` and requires production credentials at startup. For remote production access, put the app behind a TLS-terminating reverse proxy and configure the host firewall to allow access only through that proxy. Set `APP_ENV=development` explicitly in `.env` for local Compose development.
+`start.sh` serves the API on `HOST` (default `0.0.0.0`) and `PORT` (default `8000`); set `HOST=127.0.0.1` for local-only access. The app defaults to `APP_ENV=production` and requires production credentials at startup, while `start.sh` uses `APP_ENV=development` for local modes and `production` for `--prod`. For remote production access, put the app behind a TLS-terminating reverse proxy and configure the host firewall to allow access only through that proxy.
 
 ## Five-minute local start
 
-Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI, and Docker for Qdrant. The first start downloads the configured embedding model if it is not cached.
+Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI, and Qdrant (embedded with `VECTOR_BACKEND=qdrant_local`, or a reachable server). The first start downloads the configured embedding model if it is not cached.
 
-1. Install dependencies and start the default Qdrant service:
+1. Install dependencies:
 
    ```sh
    make setup
-   make up
    ```
 
-2. Configure `.env` with a local API key and an OpenAI-compatible provider. Replace the placeholders with your own values; do not commit this file.
+2. Configure `.env` with a local API key, a Qdrant backend, and an OpenAI-compatible provider. Replace the placeholders with your own values; do not commit this file.
 
    ```dotenv
    APP_ENV=development
+   VECTOR_BACKEND=qdrant_local
    API_KEYS={"local-user-key":{"tenant":"default","role":"user"},"local-admin-key":{"tenant":"default","role":"admin"}}
    PROVIDER=custom
    BASE_URL=https://api.example.com/v1
@@ -49,12 +49,14 @@ Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI, and Docker for Qdr
    MODEL=your-model-name
    ```
 
+   `VECTOR_BACKEND=qdrant_local` uses embedded Qdrant and needs no container. For a Qdrant server instead, drop that line and set `QDRANT_HOST`/`QDRANT_PORT` (default `localhost:6333`). Confirm the selection with `./start.sh --check-qdrant`.
+
    `PROVIDER`, `BASE_URL`, `API_KEY`, and `MODEL` are the generic provider settings. Alternatively, set provider-specific variables such as `OPENAI_API_KEY` and `OPENAI_BASE_URL` as supported by the configured provider.
 
-3. Index the sample documents and run the isolated retrieval smoke check:
+3. Index the tracked fixture corpus and run the isolated retrieval smoke check:
 
    ```sh
-   make ingest DIR=sample_docs
+   make ingest DIR=evals/fixtures
    make retrieval-check
    ```
 
@@ -85,7 +87,7 @@ The complete UI and API startup options are in `./start.sh --help`. For troubles
 
 Scanned PDFs use local Tesseract OCR for pages without usable embedded text. The app image includes English Tesseract data and Poppler for page rendering. OCR is limited to one Tesseract worker, 120 DPI, 1,200-pixel page images, three pages per document, and a 45-second total OCR deadline per PDF. If local OCR cannot recover a page and `OCR_API_KEY` is set, Meridian sends only that page image to the OCR.space API over HTTPS; leave the key unset for local-only processing. The free API fallback uses a conservative 1 MB image request cap. OCR.space currently documents free usage limits of 500 requests/day per IP and 25,000/month; quotas and service limits can change. See the [OCR.space API documentation](https://ocr.space/ocrapi). OCR is synchronous and bounded, so pages beyond the per-document cap remain unindexed with warnings. No end-to-end recovery or latency measurement on a real scanned PDF is recorded for these latest limits.
 
-Known limits: token counts are approximate; guardrails use lexical rules and do not provide general prompt-injection detection; BM25 indexes are in-process and rebuilt from the local corpus; per-process metrics/traces reset on restart. Local or private provider endpoints, including the Compose app's `litellm` service, require `ALLOW_PRIVATE_PROVIDER_URLS=true`; link-local and other reserved destinations remain blocked. Remote provider endpoints must use HTTPS. Graph context remains experimental and disabled because the current small multi-hop evaluation showed no retrieval gain.
+Known limits: token counts are approximate; guardrails use lexical rules and do not provide general prompt-injection detection; BM25 indexes are in-process and rebuilt from the local corpus; per-process metrics/traces reset on restart. Local or private provider endpoints, including a LiteLLM gateway on localhost, require `ALLOW_PRIVATE_PROVIDER_URLS=true`; link-local and other reserved destinations remain blocked. Remote provider endpoints must use HTTPS. Graph context remains experimental and disabled because the current small multi-hop evaluation showed no retrieval gain.
 
 ## Quality and development checks
 
