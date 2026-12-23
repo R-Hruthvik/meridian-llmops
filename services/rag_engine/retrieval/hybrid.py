@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from packages.core.models import Chunk
+from packages.core.models import Chunk, default_retrieval_top_k
 from services.ingestion.embedder import Embedder
 from services.ingestion.vector_store import QdrantChunkStore
 from services.rag_engine.retrieval.bm25 import BM25Index
@@ -279,7 +279,7 @@ class HybridRetriever:
     def retrieve(
         self,
         query: str,
-        top_k: int = 5,
+        top_k: int | None = None,
         tenant_id: str = "default",
         debug: bool = False,
         flagged_chunk_ids: set[str] | None = None,
@@ -313,6 +313,8 @@ class HybridRetriever:
         # effective configured floor explicitly, so other callers (agent,
         # evals) keep the historical unfiltered behaviour by default.
         floor = max(0.0, float(min_dense_score or 0.0))
+        if top_k is None:
+            top_k = default_retrieval_top_k()
         pool = self.pool_size(top_k)
         # None follows the configured reranker; False disables it for this call.
         reranker = self.reranker if rerank is not False else None

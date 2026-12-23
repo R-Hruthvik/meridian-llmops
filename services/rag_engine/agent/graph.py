@@ -12,7 +12,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, StateGraph
 
 from packages.core.errors import ProviderConfigError, ProviderError
-from packages.core.models import Entity, SearchResult
+from packages.core.models import Entity, SearchResult, default_retrieval_top_k
 from packages.core.settings import get_settings
 from services.gateway.client import LiteLLMClient
 from services.ingestion.graph_store import KnowledgeGraphStore
@@ -30,7 +30,6 @@ from services.rag_engine.verification import (
 )
 
 logger = logging.getLogger("meridian.rag_engine.agent")
-DEFAULT_TOP_K = 5
 MIN_TOP_K = 1
 MAX_TOP_K = 20
 MAX_GRAPH_FACTS = 5
@@ -50,7 +49,7 @@ def _positive_int(value: Any) -> int | None:
 def resolve_retrieval_breadth(config: RunnableConfig | None) -> tuple[int, int]:
     configurable = (config or {}).get("configurable") or {}
     requested_top_k = _positive_int(configurable.get("top_k"))
-    top_k = min(max(requested_top_k or DEFAULT_TOP_K, MIN_TOP_K), MAX_TOP_K)
+    top_k = min(max(requested_top_k or default_retrieval_top_k(), MIN_TOP_K), MAX_TOP_K)
     return top_k, top_k
 
 
@@ -620,7 +619,7 @@ def build_rag_agent_graph(
         query = state["query"]
         cfg = _active_llm_config(llm_config_getter)
         llm_available = bool(cfg.get("api_key") or cfg.get("base_url"))
-        top_k = state.get("base_top_k", DEFAULT_TOP_K)
+        top_k = state.get("base_top_k", default_retrieval_top_k())
         short_query = _is_short_factual_query(query)
         use_llm_reformulation = (not short_query) and bool(
             reformulate_fn or mode == "llm" or llm_available
