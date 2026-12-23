@@ -160,4 +160,3 @@ def test_build_query_response_surfaces_retry_warnings_and_dedupes_sources():
     assert response.degraded_reason == warning
     assert [chunk.chunk_id for chunk in response.source_chunks] == ["c1", "c2"]
     assert response.sources == response.source_chunks
-
