@@ -395,6 +395,13 @@ describe('telemetry normalizers', () => {
     expect(normalizeReadiness({ ready: true }).ready).toBe(true);
     expect(normalizeReadiness({ status: 'degraded' }).tone).toBe('warn');
     expect(normalizeHealth(null).status).toBe('unknown');
+
+    // Graph state travels with readiness: disabled is not an outage, degraded is.
+    const graphDisabled = normalizeReadiness({ ready: true, graph: 'disabled' });
+    expect(graphDisabled.graph).toBe('disabled');
+    expect(graphDisabled.tone).toBe('ok');
+    expect(normalizeReadiness({ ready: true, graph: 'degraded' }).tone).toBe('warn');
+    expect(normalizeReadiness({ ready: true, graph: 'fallback' }).tone).toBe('warn');
   });
 
   it('fills an index snapshot from a partial payload', () => {
@@ -453,6 +460,52 @@ describe('telemetry normalizers', () => {
       disabled: 0,
       degraded: 0,
     });
+
+    // A graph that was never requested is disabled, not offline.
+    expect(backendReachability(status, 'graph', 'disabled')).toEqual({
+      label: 'Disabled',
+      tone: 'neutral',
+    });
+    expect(backendReachability(status, 'graph', 'degraded')).toEqual({
+      label: 'Degraded',
+      tone: 'fail',
+    });
+    expect(backendReachability(status, 'graph', 'fallback')).toEqual({
+      label: 'Fallback',
+      tone: 'warn',
+    });
+    expect(onlineCount(status, 'disabled')).toMatchObject({
+      online: 3,
+      fallback: 0,
+      offline: 0,
+      disabled: 1,
+    });
+  });
+
+  it('normalizes the additive storage layout', () => {
+    const status = normalizeIndexStatus({
+      ...INDEX_STATUS,
+      storage: {
+        vector_backend: 'qdrant_local',
+        qdrant_path: 'storage/qdrant',
+        payload_indexes: false,
+        root: '/srv/meridian/storage',
+        directories: {
+          documents: '/srv/meridian/storage/documents',
+          metadata: '/srv/meridian/storage/metadata',
+          chunks: '/srv/meridian/storage/chunks',
+          originals: '/srv/meridian/storage/originals',
+        },
+      },
+    });
+
+    expect(status?.storage).toMatchObject({
+      vector_backend: 'qdrant_local',
+      qdrant_path: 'storage/qdrant',
+      payload_indexes: false,
+      root: '/srv/meridian/storage',
+    });
+    expect(status?.storage?.directories.originals).toBe('/srv/meridian/storage/originals');
   });
 
   it('flattens metrics and highlights counters/timings', () => {
@@ -715,6 +768,108 @@ describe('IndexTelemetryPanel', () => {
       'rebuild error',
     );
     expect(document.body.textContent).toContain('Qdrant');
+  });
+
+  it('labels the loading state instead of showing bare placeholders', async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const deferred = new Promise((resolve) => {
+      release = resolve;
+    });
+    harness.handle(defaultRoutes({ '/v1/index/status': () => deferred }));
+
+    mount(<IndexTelemetryPanel />);
+    await waitFor(
+      () => document.body.textContent?.includes('Reading index stores…') === true,
+      'loading label',
+    );
+
+    release(INDEX_STATUS);
+    await waitFor(() => document.body.textContent?.includes('Qdrant') === true, 'loaded cards');
+  });
+
+  it('surfaces embedded qdrant and the storage layout', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/v1/index/status': () => ({
+          ...INDEX_STATUS,
+          storage: {
+            vector_backend: 'qdrant_local',
+            qdrant_path: 'storage/qdrant',
+            payload_indexes: false,
+            root: '/srv/meridian/storage',
+            directories: {
+              documents: '/srv/meridian/storage/documents',
+              metadata: '/srv/meridian/storage/metadata',
+              chunks: '/srv/meridian/storage/chunks',
+              originals: '/srv/meridian/storage/originals',
+            },
+          },
+        }),
+      }),
+    );
+
+    mount(<IndexTelemetryPanel />);
+    await waitFor(
+      () => document.body.textContent?.includes('payload indexes ignored') === true,
+      'storage strip',
+    );
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('qdrant_local');
+    expect(text).toContain('/srv/meridian/storage');
+    expect(text).toContain('originals');
+  });
+
+  it('renders a disabled graph as disabled, not offline', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/health/ready': () => ({
+          status: 'ready',
+          ready: true,
+          graph: 'disabled',
+          checks: { vector: true },
+        }),
+      }),
+    );
+
+    mount(<IndexTelemetryPanel />);
+    await waitFor(() => document.body.textContent?.includes('1 disabled') === true, 'disabled tally');
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('ready · graph disabled');
+    expect(text).not.toContain('offline');
+  });
+
+  it('degrades readiness when a required store is really offline', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/health/ready': () => ({
+          status: 'ready',
+          ready: true,
+          graph: 'ok',
+          checks: { vector: true },
+        }),
+        '/v1/index/status': () => ({
+          ...INDEX_STATUS,
+          backends: {
+            ...INDEX_STATUS.backends,
+            vector: {
+              reachable: false,
+              is_fallback: false,
+              endpoint: 'qdrant:6333',
+              detail: 'down',
+            },
+          },
+        }),
+      }),
+    );
+
+    mount(<IndexTelemetryPanel />);
+    await waitFor(
+      () => document.body.textContent?.includes('1 store offline') === true,
+      'degraded readiness',
+    );
+    expect(document.body.textContent).toContain('1 offline');
   });
 
   it('shows a retry banner when the index snapshot is unavailable', async () => {
