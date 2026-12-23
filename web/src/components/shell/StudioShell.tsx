@@ -1133,11 +1133,9 @@ export function StudioShell({ activeView, onNavigate, children }: StudioShellPro
         <div className="flex flex-col gap-6">{children}</div>
       </main>
 
-      {/* fade behind the dock */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 h-[var(--dock-fade-height)] bg-gradient-to-t from-canvas via-canvas/85 to-transparent"
-      />
+      {/* No fade behind the dock: a gradient wash hid content scrolling
+          underneath it. Clearance padding on each view keeps the last
+          element reachable above the dock instead. */}
 
       <FloatingDock activeView={activeView} onNavigate={onNavigate} />
 

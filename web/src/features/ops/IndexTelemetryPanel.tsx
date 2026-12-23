@@ -681,7 +681,7 @@ function BackendCard({
       ) : null}
 
       {detail ? (
-        <p className="truncate text-[9.5px] text-ink-faint" title={detail}>
+        <p className="break-words text-[9.5px] leading-snug text-ink-faint" title={detail}>
           {detail}
         </p>
       ) : null}

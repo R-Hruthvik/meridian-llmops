@@ -81,7 +81,7 @@ export function OpsView() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 pb-[var(--dock-clearance)]">
       {/* ---------------- header ---------------- */}
       <motion.header
         variants={STAGGER_ITEM}

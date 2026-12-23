@@ -722,7 +722,7 @@ export function VaultView() {
   const noMatches = status === 'ready' && documents.length > 0 && filtered.length === 0;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 pb-[var(--dock-clearance)]">
       {/* ---------------- header ---------------- */}
       <motion.header
         variants={STAGGER_ITEM}
