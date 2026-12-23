@@ -409,7 +409,8 @@ def build_rag_agent_graph(
     def check_sufficiency_node(state: RagAgentState) -> dict[str, Any]:
         chunks = [_result_dict(source) for source in state.get("retrieved_chunks", [])]
         if has_sufficient_context(state["query"], chunks, min_dense_score=min_dense_score):
-            return {}
+            # Clear any stale insufficient status from a previous cycle.
+            return {"answer_status": "answered", "is_refusal": False}
         return {
             "draft_answer": insufficient_answer,
             "answer_status": "insufficient_context",
@@ -545,21 +546,20 @@ def build_rag_agent_graph(
 
         timings = dict(state.get("timings_ms") or {})
         timings["generate"] = timings.get("generate", 0.0) + (time.perf_counter() - started) * 1000
-        draft_status = (
-            "insufficient_context"
-            if isinstance(draft, str)
-            and (
-                draft.strip() == insufficient_answer
-                or draft.strip().startswith(insufficient_answer)
-            )
-            else "answered"
+        # A draft that is exactly the refusal sentence means the model
+        # judged that no part of the question is supported. Surface that
+        # as an explicit refused status instead of folding it into the
+        # system-side insufficient_context bucket.
+        is_model_refusal = isinstance(draft, str) and (
+            draft.strip() == insufficient_answer
+            or draft.strip().startswith(insufficient_answer)
         )
         return {
             "draft_answer": draft,
             "retrieved_chunks": [SearchResult.model_validate(item) for item in selected_chunks],
-            "answer_status": draft_status,
+            "answer_status": "refused" if is_model_refusal else "answered",
             "verification_result": None,
-            "is_refusal": False,
+            "is_refusal": is_model_refusal,
             "serving_provider": response.get("provider", provider),
             "serving_model": served_model,
             "usage": usage,
@@ -574,15 +574,17 @@ def build_rag_agent_graph(
         logger.debug("request_id=%s %s=%s", request_id, kind, serialized)
 
     async def verify_node(state: RagAgentState) -> dict[str, Any]:
-        if state.get("answer_status") == "insufficient_context" or (
-            isinstance(state.get("draft_answer"), str)
-            and (
-                state.get("draft_answer", "").strip() == insufficient_answer
-                or state.get("draft_answer", "").strip().startswith(insufficient_answer)
-            )
-        ):
+        # Only the generate node labels a model-produced refusal as
+        # "refused"; system-side insufficient drafts carry the same text
+        # with status "insufficient_context" and must not be relabelled.
+        is_model_refusal = state.get("answer_status") == "refused"
+        if state.get("answer_status") == "insufficient_context" or is_model_refusal:
+            # Nothing generated a verifiable answer, so verification stays
+            # unchecked; answer_status carries the explicit outcome.
+            status = "refused" if is_model_refusal else "insufficient_context"
             return {
-                "answer_status": "insufficient_context",
+                "answer_status": status,
+                "is_refusal": status == "refused",
                 "verification_result": VerificationResult(status="unchecked", scope="unchecked"),
             }
         sources = [
@@ -655,7 +657,14 @@ def build_rag_agent_graph(
         }
 
     def route_after_sufficiency(state: RagAgentState) -> str:
-        return "end" if state.get("answer_status") == "insufficient_context" else "generate"
+        # max_cycles bounds total retrieval attempts, so a weak first pass
+        # reformulates and retries with broader retrieval. Insufficient
+        # context is terminal only once max_cycles is exhausted.
+        if state.get("answer_status") != "insufficient_context":
+            return "generate"
+        if state.get("cycle_count", 0) < state.get("max_cycles", 1):
+            return "reformulate"
+        return "end"
 
     def route_after_verification(state: RagAgentState) -> str:
         result = state.get("verification_result")
@@ -667,6 +676,14 @@ def build_rag_agent_graph(
                 or draft.strip().startswith(insufficient_answer)
             )
         ):
+            # Same attempt semantics as the sufficiency gate: reformulate
+            # and retry until max_cycles, then stop with the status already
+            # in state. A generation_error (provider config) cannot be
+            # fixed by broader retrieval, so it stays terminal.
+            if state.get("generation_error"):
+                return "end"
+            if state.get("cycle_count", 0) < state.get("max_cycles", 1):
+                return "reformulate"
             return "end"
         if result is None or result.status not in {"citations_failed", "unsupported"}:
             return "end"
@@ -703,7 +720,7 @@ def build_rag_agent_graph(
     workflow.add_conditional_edges(
         "check_sufficiency",
         route_after_sufficiency,
-        {"end": END, "generate": "generate"},
+        {"end": END, "generate": "generate", "reformulate": "reformulate"},
     )
     workflow.add_edge("generate", "verify")
     workflow.add_edge("verify", "route")

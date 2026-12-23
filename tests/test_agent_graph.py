@@ -440,7 +440,9 @@ async def test_agent_graph_self_healing_safe_refusal_when_unanswerable(
         final_state["draft_answer"]
         == "I don't have enough information in the provided documents to answer that."
     )
-    assert final_state["cycle_count"] == 1
+    # max_cycles bounds total retrieval attempts: the weak first pass
+    # reformulates and retries until the budget is exhausted.
+    assert final_state["cycle_count"] == 3
     assert client.calls == []
 
 
