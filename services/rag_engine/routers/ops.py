@@ -178,6 +178,10 @@ async def health_check(
     return {
         **response,
         "graph": _graph_status(),
+        # Non-admin storage summary on this already user-accessible response:
+        # backend mode only (never paths or secrets) beside the tenant-scoped
+        # live counts below, which any authenticated user already receives.
+        "vector_backend": get_settings().vector_backend,
         # Live count, same source as /v1/documents - a boot-time snapshot went stale on ingest.
         "storage_documents": len(
             await asyncio.to_thread(ingestion_pipeline.get_documents, tenant_id=tenant_id)

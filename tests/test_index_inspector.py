@@ -13,6 +13,7 @@ from packages.core.db_models import Base, ORMDocument
 from services.rag_engine.index_inspector import build_index_status
 
 HEADERS = {"X-API-Key": "meridian-test-admin-key-2026"}
+USER_HEADERS = {"X-API-Key": "meridian-test-secret-key-2026"}
 
 
 class _DeadStore:
@@ -213,3 +214,29 @@ async def test_lexical_corpus_size_is_read_from_the_live_retriever(db_session):
     assert after.lexical.corpus_size == len(retriever.bm25_index.chunks)
     assert after.lexical.corpus_size > before.lexical.corpus_size
     assert after.lexical.document_count >= 1
+
+
+
+def test_health_summary_is_safe_for_non_admin_user(client):
+    """Regular users get backend mode + counts, never the admin storage layout."""
+    response = client.get("/health", headers=USER_HEADERS)
+    assert response.status_code == 200
+    body = response.json()
+
+    assert body["vector_backend"] in {"qdrant", "qdrant_local"}
+    assert isinstance(body["storage_documents"], int)
+    assert isinstance(body["vector_chunks"], int)
+    assert not {"storage", "root", "directories", "qdrant_path"} & set(body)
+    assert client.get("/v1/index/status", headers=USER_HEADERS).status_code == 403
+
+
+def test_health_summary_also_serves_admin(client):
+    body = client.get("/health", headers=HEADERS).json()
+    assert body["vector_backend"] in {"qdrant", "qdrant_local"}
+    assert isinstance(body["storage_documents"], int)
+    assert isinstance(body["vector_chunks"], int)
+    assert client.get("/v1/index/status", headers=HEADERS).status_code == 200
+
+
+def test_health_unauthenticated_has_no_storage_summary(client):
+    assert set(client.get("/health").json()) == {"status", "service"}
