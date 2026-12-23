@@ -51,9 +51,12 @@ def test_relationship_direction_follows_text_mention_order():
 
 @pytest.mark.integration
 def test_neo4j_persist_read_and_delete_shared_entity():
-    if not os.environ.get("NEO4J_PASSWORD") or os.environ.get("APP_ENV") == "testing":
+    if (
+        os.environ.get("MERIDIAN_RUN_NEO4J_INTEGRATION") != "1"
+        or not os.environ.get("NEO4J_PASSWORD")
+    ):
         pytest.skip(
-            "Set NEO4J_PASSWORD and APP_ENV=development to run against a real Neo4j container"
+            "Set NEO4J_PASSWORD and MERIDIAN_RUN_NEO4J_INTEGRATION=1 to run against a real Neo4j container"
         )
     store = KnowledgeGraphStore(in_memory=False)
     assert store._neo4j_available, "Configured Neo4j container is unavailable"

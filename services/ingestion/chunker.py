@@ -104,6 +104,27 @@ class TokenAwareChunker:
         self.overlap_tokens = overlap_tokens if overlap_tokens != 50 else params[2]
         self.source_format = source_format
 
+    def _resolve_budgets(self, source_format: str) -> tuple[int, int, int]:
+        """Format-specific budgets for one document, without touching instance state.
+
+        Explicit-config detection compares against the instance's resolved budgets,
+        not the raw constructor arguments: a chunker constructed for one format
+        (for example PDF) keeps that format's parameters when asked to chunk another.
+        """
+        if (
+            source_format
+            and source_format in FORMAT_CHUNK_PARAMS
+            and source_format != self.source_format
+        ):
+            fmt_params = FORMAT_CHUNK_PARAMS[source_format]
+            defaults = FORMAT_CHUNK_PARAMS["default"]
+            return (
+                fmt_params[0] if self.target_tokens == defaults[0] else self.target_tokens,
+                fmt_params[1] if self.max_tokens == defaults[1] else self.max_tokens,
+                fmt_params[2] if self.overlap_tokens == defaults[2] else self.overlap_tokens,
+            )
+        return self.target_tokens, self.max_tokens, self.overlap_tokens
+
     # ------------------------------------------------------------------ API
 
     def chunk(self, doc: Document) -> list[Chunk]:
@@ -141,22 +162,9 @@ class TokenAwareChunker:
         if source_format and source_format not in FORMAT_CHUNK_PARAMS:
             source_format = "default" if not source_format else source_format
         resolved_title = title or parsed.title
-        # Use format-specific chunker params when available, without clobbering
-        # explicitly configured budgets.
-        if (
-            source_format
-            and source_format in FORMAT_CHUNK_PARAMS
-            and source_format != self.source_format
-        ):
-            fmt_params = FORMAT_CHUNK_PARAMS.get(source_format, FORMAT_CHUNK_PARAMS["default"])
-            defaults = FORMAT_CHUNK_PARAMS["default"]
-            if self.target_tokens == defaults[0]:
-                self.target_tokens = fmt_params[0]
-            if self.max_tokens == defaults[1]:
-                self.max_tokens = fmt_params[1]
-            if self.overlap_tokens == defaults[2]:
-                self.overlap_tokens = fmt_params[2]
-            self.source_format = source_format
+        # Per-document budgets: resolved locally so one document's format can
+        # never mutate the chunker and leak into a later or concurrent document.
+        target_tokens, max_tokens, overlap_tokens = self._resolve_budgets(source_format)
         heading_chain: list[tuple[int, str]] = []
         pending: list[tuple[str, str, int | None]] = []  # (text, kind, page)
         pending_tokens = 0
@@ -197,7 +205,7 @@ class TokenAwareChunker:
                 if (
                     block.level is not None
                     and block.level <= 2
-                    and pending_tokens >= 0.4 * self.target_tokens
+                    and pending_tokens >= 0.4 * target_tokens
                 ):
                     flush()
                 level = block.level if block.level is not None else 1
@@ -205,12 +213,12 @@ class TokenAwareChunker:
                 heading_chain.append((level, block.text))
                 continue
 
-            if tokens > self.max_tokens:
+            if tokens > max_tokens:
                 flush()
-                for piece in self._split_oversized(block):
-                    if pending_tokens + piece[1] > self.target_tokens and pending_tokens > 0:
+                for piece in self._split_oversized(block, target_tokens, max_tokens, overlap_tokens):
+                    if pending_tokens + piece[1] > target_tokens and pending_tokens > 0:
                         flush()
-                        prefix = self._overlap_prefix(chunks, heading_path())
+                        prefix = self._overlap_prefix(chunks, heading_path(), overlap_tokens)
                         if prefix[0]:
                             pending.append(prefix)
                             pending_tokens = count_tokens(prefix[0])
@@ -218,18 +226,18 @@ class TokenAwareChunker:
                     pending_tokens += piece[1]
                 continue
 
-            if pending_tokens + tokens > self.target_tokens and pending_tokens > 0:
+            if pending_tokens + tokens > target_tokens and pending_tokens > 0:
                 flush()
             pending.append((block.text, block.kind, block.page))
             pending_tokens += tokens
         flush()
 
-        return self._enrich_chunk_relationships(self._merge_tiny(chunks))
+        return self._enrich_chunk_relationships(self._merge_tiny(chunks, max_tokens))
 
     # -------------------------------------------------------------- internals
 
     def _overlap_prefix(
-        self, chunks: list[Chunk], current_heading_path: str
+        self, chunks: list[Chunk], current_heading_path: str, overlap_tokens: int
     ) -> tuple[str, str, int | None]:
         """Sentence-aligned tail of the previous chunk, bounded by overlap_tokens.
 
@@ -238,19 +246,19 @@ class TokenAwareChunker:
         """
         if (
             not chunks
-            or not self.overlap_tokens
+            or not overlap_tokens
             or chunks[-1].metadata.get("heading_path", "") != current_heading_path
         ):
             return ("", "paragraph", None)
         sentences = _SENTENCE_RE.split(chunks[-1].text)
         taken: list[str] = []
-        budget = self.overlap_tokens
+        budget = overlap_tokens
         for sentence in reversed(sentences):
             cost = count_tokens(sentence)
             if cost > budget:
                 if taken:
                     break
-                taken.append(self._word_window(sentence))
+                taken.append(self._word_window(sentence, overlap_tokens))
                 break
             taken.append(sentence)
             budget -= cost
@@ -258,28 +266,28 @@ class TokenAwareChunker:
                 break
         return (" ".join(reversed(taken)).strip(), "paragraph", chunks[-1].metadata.get("page_end"))
 
-    def _word_window(self, text: str) -> str:
+    def _word_window(self, text: str, overlap_tokens: int) -> str:
         words = text.split()
         window: list[str] = []
         total = 0
         for word in reversed(words):
             cost = count_tokens(word)
-            if window and total + cost > self.overlap_tokens:
+            if window and total + cost > overlap_tokens:
                 break
             window.append(word)
             total += cost
-            if total >= self.overlap_tokens:
+            if total >= overlap_tokens:
                 break
         return " ".join(reversed(window))
 
-    def _split_oversized(self, block) -> list[tuple[str, int]]:
+    def _split_oversized(
+        self, block, target_tokens: int, max_tokens: int, overlap_tokens: int
+    ) -> list[tuple[str, int]]:
         units = _split_units(block.text, block.kind)
         pieces: list[tuple[str, int]] = []
         piece_budget = max(
             1,
-            min(
-                self.target_tokens, self.max_tokens - min(self.overlap_tokens, self.max_tokens - 1)
-            ),
+            min(target_tokens, max_tokens - min(overlap_tokens, max_tokens - 1)),
         )
         # Recursive separator fallback for oversized single units: try clause
         # boundaries before degrading to a hard word split.
@@ -366,7 +374,7 @@ class TokenAwareChunker:
                 # Section itself oversized: flush pending, then split section.
                 flush_current()
                 for unit in section:
-                    if unit.tokens > self.max_tokens:
+                    if unit.tokens > max_tokens:
                         if current:
                             flush_current()
                         for piece_text in _recursive_split_text(unit.text, piece_budget):
@@ -387,7 +395,7 @@ class TokenAwareChunker:
         flush_current()
         return pieces
 
-    def _merge_tiny(self, chunks: list[Chunk]) -> list[Chunk]:
+    def _merge_tiny(self, chunks: list[Chunk], max_tokens: int) -> list[Chunk]:
         """Merge sub-20-token chunks into a same-section neighbour; renumber afterwards."""
         merged: list[Chunk] = []
         index = 0
@@ -397,7 +405,7 @@ class TokenAwareChunker:
                 merged
                 and chunk.metadata.get("token_count", 0) < 20
                 and merged[-1].section_heading == chunk.section_heading
-                and count_tokens(merged[-1].text) + count_tokens(chunk.text) <= self.max_tokens
+                and count_tokens(merged[-1].text) + count_tokens(chunk.text) <= max_tokens
             ):
                 previous = merged[-1]
                 combined_text = f"{previous.text}\n\n{chunk.text}".strip()
@@ -431,7 +439,7 @@ class TokenAwareChunker:
                 and index + 1 < len(chunks)
                 and chunk.section_heading == chunks[index + 1].section_heading
                 and count_tokens(chunk.text) + count_tokens(chunks[index + 1].text)
-                <= self.max_tokens
+                <= max_tokens
             ):
                 following = chunks[index + 1]
                 combined_text = f"{chunk.text}\n\n{following.text}".strip()
