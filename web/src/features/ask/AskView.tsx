@@ -41,6 +41,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import { StatusBadge } from '../../components/shell/StatusBadge';
+import { apiFetch } from '../../core/api';
 import SpotlightCard from '../../components/ui/SpotlightCard';
 import { useAuth } from '../../core/auth';
 import {
@@ -60,13 +61,16 @@ import PipelinePulse from './PipelinePulse';
 import {
   CONTROL_LIMITS,
   DEFAULT_ASK_CONTROLS,
+  documentTitlesFromPayload,
   formatMs,
+  GENERIC_SAMPLE_PROMPTS,
   pluralize,
-  SAMPLE_PROMPTS,
+  samplePromptsForTitles,
   type AskControls,
   type AskMessage,
   type EvidenceLensState,
   type EvidenceTab,
+  type SamplePrompt,
 } from './types';
 import { useAskStream } from './useAskStream';
 
@@ -695,10 +699,12 @@ function Hero({
   composer,
   onPick,
   disabled,
+  prompts,
 }: {
   composer: ReactNode;
   onPick: (prompt: string) => void;
   disabled: boolean;
+  prompts: readonly SamplePrompt[];
 }) {
   return (
     <div className="relative isolate mx-auto flex w-full max-w-3xl flex-col items-center gap-7 pt-2 sm:gap-8 sm:pt-10">
@@ -739,15 +745,15 @@ function Hero({
         </h1>
 
         <p className="max-w-xl text-balance text-[13.5px] leading-relaxed text-ink-muted">
-          Meridian retrieves, re-reads and verifies before it answers. Open any citation to inspect
-          the exact chunk it came from.
+          Meridian retrieves relevant chunks, generates an answer, then verifies its citations.
+          Open any citation to inspect the exact chunk it came from.
         </p>
       </div>
 
       <div className="w-full">{composer}</div>
 
       <div className="grid w-full gap-2 sm:grid-cols-3">
-        {SAMPLE_PROMPTS.map((prompt) => (
+        {prompts.map((prompt) => (
           <SpotlightCard
             key={prompt.id}
             as="button"
@@ -995,6 +1001,29 @@ export function AskView() {
 
   const [controls, setControls] = useState<AskControls>(DEFAULT_ASK_CONTROLS);
   const [draft, setDraft] = useState('');
+  const [samplePrompts, setSamplePrompts] = useState<readonly SamplePrompt[]>(
+    GENERIC_SAMPLE_PROMPTS,
+  );
+
+  /* Welcome cards follow the loaded corpus when Vault titles are available;
+     any failure leaves the generic prompts in place. */
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    apiFetch<unknown>('/v1/documents', { signal: controller.signal })
+      .then((raw) => {
+        if (cancelled) return;
+        const titles = documentTitlesFromPayload(raw);
+        if (titles.length > 0) setSamplePrompts(samplePromptsForTitles(titles));
+      })
+      .catch(() => {
+        /* generic prompts stay */
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [tenantId]);
   const [lens, setLens] = useState<EvidenceLensState>({
     open: false,
     tab: 'cited',
@@ -1122,6 +1151,7 @@ export function AskView() {
           composer={composer}
           onPick={(prompt) => ask(prompt)}
           disabled={isStreaming}
+          prompts={samplePrompts}
         />
       ) : (
         <>

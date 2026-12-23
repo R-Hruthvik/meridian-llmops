@@ -22,6 +22,9 @@ import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
   buildRetrievePayload,
   DEFAULT_ASK_CONTROLS,
+  documentTitlesFromPayload,
+  GENERIC_SAMPLE_PROMPTS,
+  samplePromptsForTitles,
   formatMs,
   pluralize,
   DEFAULT_RETRIEVAL_OVERRIDES,
@@ -216,6 +219,26 @@ describe('formatting helpers', () => {
     expect(pluralize(1, 'cycle')).toBe('1 cycle');
     expect(pluralize(2, 'cycle')).toBe('2 cycles');
     expect(pluralize(1, 'collection')).toBe('1 collection');
+  });
+
+  it('derives welcome prompts from document titles, else generic corpus prompts', () => {
+    expect(documentTitlesFromPayload([{ title: 'Alpha' }, { name: 'Beta' }, { title: ' alpha ' }])).toEqual([
+      'Alpha',
+      'Beta',
+    ]);
+    expect(documentTitlesFromPayload({ documents: [{ filename: 'Gamma.pdf' }] })).toEqual(['Gamma.pdf']);
+    expect(documentTitlesFromPayload(null)).toEqual([]);
+
+    const fromDocs = samplePromptsForTitles(['Alpha Report', 'Beta Guide']);
+    expect(fromDocs).toHaveLength(3);
+    expect(fromDocs[0]?.prompt).toContain('Alpha Report');
+    expect(fromDocs[1]?.prompt).toContain('Beta Guide');
+    expect(fromDocs[2]).toEqual(GENERIC_SAMPLE_PROMPTS[0]);
+    // Never promise entity/graph cross-document queries.
+    expect(fromDocs.map((prompt) => prompt.prompt).join(' ')).not.toMatch(/entit|graph/i);
+
+    expect(samplePromptsForTitles([])).toEqual([...GENERIC_SAMPLE_PROMPTS]);
+    expect(samplePromptsForTitles(['  ', ''])).toEqual([...GENERIC_SAMPLE_PROMPTS]);
   });
 
   it('normalizes RRF against the 2/(k+1) ceiling, defaulting k to 60', () => {
@@ -843,7 +866,14 @@ describe('useAskStream', () => {
 describe('AskView integration', () => {
   it('morphs the composer into the dock, renders citations, opens the lens', async () => {
     const stream = controlledStream();
-    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/v1/documents')
+          ? Response.json({ documents: [{ id: 'doc_9', title: 'Quarterly Handbook' }] })
+          : stream.response,
+      ),
+    );
 
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -860,6 +890,14 @@ describe('AskView integration', () => {
     // Launchpad: composer is in the page, no thread yet.
     expect(host.querySelector('form')).not.toBeNull();
     expect(document.body.textContent).toContain('show their work');
+    expect(document.body.textContent).not.toContain('re-reads');
+    expect(document.body.textContent).not.toContain('Sev-1');
+
+    // Once Vault titles load, a welcome card is derived from the corpus.
+    await act(async () => {
+      await tick(30);
+    });
+    expect(document.body.textContent).toContain('Quarterly Handbook');
 
     const textarea = host.querySelector('textarea');
     expect(textarea).not.toBeNull();
@@ -980,7 +1018,7 @@ describe('component rendering', () => {
     expect(markup).toContain('show their work');
     expect(markup).toContain('aria-label="Ask Meridian a question"');
     expect(markup).toContain('5 chunks');
-    expect(markup).toContain('Remediation window');
+    expect(markup).toContain('Corpus overview');
     expect(markup).toContain('Ask Meridian a question');
   });
 

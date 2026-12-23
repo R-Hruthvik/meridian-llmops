@@ -115,23 +115,82 @@ export interface SamplePrompt {
   prompt: string;
 }
 
-export const SAMPLE_PROMPTS: readonly SamplePrompt[] = [
+/** Corpus-agnostic fallbacks, used until (or unless) Vault titles load. */
+export const GENERIC_SAMPLE_PROMPTS: readonly SamplePrompt[] = [
   {
-    id: 'sla',
-    title: 'Remediation window',
-    prompt: 'What is the remediation window for a Sev-1 incident?',
+    id: 'overview',
+    title: 'Corpus overview',
+    prompt: 'What does this corpus cover? Summarise its main topics.',
   },
   {
-    id: 'liability',
-    title: 'Liability cap',
-    prompt: 'Summarise the liability cap and what it excludes.',
+    id: 'key-points',
+    title: 'Key points',
+    prompt: 'What are the most important points in these documents?',
   },
   {
-    id: 'entities',
-    title: 'Shared entities',
-    prompt: 'Which entities appear in both the incident policy and the security addendum?',
+    id: 'conclusions',
+    title: 'Main conclusions',
+    prompt: 'What are the main findings or conclusions in these documents?',
   },
 ] as const;
+
+/** Document titles from a Vault payload (`[]`, `{documents|items|results|data}`), deduped. */
+export function documentTitlesFromPayload(raw: unknown): string[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : isRecord(raw)
+      ? (['documents', 'items', 'results', 'data'] as const).reduce<unknown[]>(
+          (found, key) => (found.length > 0 ? found : Array.isArray(raw[key]) ? raw[key] : found),
+          [],
+        )
+      : [];
+  const seen = new Set<string>();
+  const titles: string[] = [];
+  for (const item of list) {
+    if (!isRecord(item)) continue;
+    const title = asString(item['title'] ?? item['name'] ?? item['filename']).trim();
+    if (!title || title === 'Untitled document') continue;
+    const key = title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    titles.push(title);
+  }
+  return titles;
+}
+
+/**
+ * Welcome cards derived from loaded document titles, padded with generic
+ * corpus prompts. Per-document summarise prompts only — never entity/graph
+ * cross-document questions.
+ */
+export function samplePromptsForTitles(
+  titles: readonly string[],
+  limit = 3,
+): SamplePrompt[] {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of titles) {
+    const title = raw.trim();
+    if (!title) continue;
+    const key = title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(title);
+  }
+  const prompts: SamplePrompt[] = cleaned.slice(0, limit).map((title, index) => {
+    const shortTitle = title.length > 120 ? `${title.slice(0, 119)}…` : title;
+    return {
+      id: `doc-${index}`,
+      title: title.length > 48 ? `${title.slice(0, 47)}…` : title,
+      prompt: `Summarise "${shortTitle}" — what are its key points and conclusions?`,
+    };
+  });
+  for (const generic of GENERIC_SAMPLE_PROMPTS) {
+    if (prompts.length >= limit) break;
+    prompts.push(generic);
+  }
+  return prompts.slice(0, limit);
+}
 
 /* -------------------------------------------------------------------------- */
 /* Primitive guards                                                           */
