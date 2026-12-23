@@ -15,9 +15,12 @@ import { AskView, renderAnswerMarkdown, verificationPillLabel } from '../src/fea
 import EvidenceLens, { citationIndices } from '../src/features/ask/EvidenceLens';
 import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
+  buildRetrievePayload,
   DEFAULT_ASK_CONTROLS,
+  DEFAULT_RETRIEVAL_OVERRIDES,
   normalizeGuardrailResult,
   normalizeQueryResponse,
+  normalizeRetrievalParams,
   normalizeSearchResults,
   normalizeVerification,
 } from '../src/features/ask/types';
@@ -1018,6 +1021,190 @@ describe('component rendering', () => {
 
     expect(document.body.querySelector('[aria-label="Evidence lens"]')).toBeNull();
     expect(host.textContent).toBe('');
+
+    act(() => hostRoot.unmount());
+    host.remove();
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Retrieval Lab params + overrides                                           */
+/* -------------------------------------------------------------------------- */
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+const RETRIEVE_RESPONSE = {
+  query: 'remediation window',
+  top_k: 3,
+  chunks: [
+    {
+      ...CHUNK,
+      rank: 1,
+      retrieval_method: 'hybrid',
+      scores: { dense: 0.42, bm25: 1.17, rrf: 0.031, final: 0.91, rerank: 0.88 },
+    },
+  ],
+  timings_ms: { total: 12 },
+  params: {
+    top_k: 3,
+    pool: 20,
+    rrf_k: 60,
+    rerank: false,
+    review_penalty: 0.5,
+    expand_adjacent: false,
+    adjacent_window: 0,
+    min_dense_score: 0.2,
+  },
+};
+
+describe('retrieval lab contract', () => {
+  it('builds the override payload the API accepts', () => {
+    expect(buildRetrievePayload('  q  ', DEFAULT_RETRIEVAL_OVERRIDES)).toEqual({
+      query: 'q',
+      top_k: 8,
+      debug: true,
+    });
+
+    expect(
+      buildRetrievePayload('q', {
+        top_k: 5,
+        expand: true,
+        adjacent_window: 3,
+        rerank: false,
+      }),
+    ).toEqual({
+      query: 'q',
+      top_k: 5,
+      debug: true,
+      expand: true,
+      adjacent_window: 3,
+      rerank: false,
+    });
+
+    // adjacent_window is invalid without expand, so it is never sent alone.
+    expect(
+      buildRetrievePayload('q', { top_k: 2, expand: false, adjacent_window: 4, rerank: true }),
+    ).toEqual({ query: 'q', top_k: 2, debug: true, rerank: true });
+  });
+
+  it('normalizes the effective params echo and rejects wrong types', () => {
+    expect(normalizeRetrievalParams(RETRIEVE_RESPONSE.params)).toEqual(
+      RETRIEVE_RESPONSE.params,
+    );
+    expect(
+      normalizeRetrievalParams({ top_k: '3', rerank: 'yes', adjacent_window: null }),
+    ).toMatchObject({ top_k: 3, rerank: null, adjacent_window: null, pool: null });
+    expect(normalizeRetrievalParams(undefined)).toMatchObject({ top_k: null, rerank: null });
+  });
+
+  it('runs Retrieve and renders effective params plus chunk stage scores', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(RETRIEVE_RESPONSE));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const hostRoot = createRoot(host);
+
+    act(() => {
+      hostRoot.render(
+        <EvidenceLens
+          open
+          onClose={() => undefined}
+          tab="lab"
+          onTabChange={() => undefined}
+          sources={[]}
+          verification={null}
+          query="remediation window"
+        />,
+      );
+    });
+
+    const retrieveButton = () =>
+      [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
+        button.textContent?.includes('Retrieve'),
+      );
+
+    await act(async () => {
+      retrieveButton()?.click();
+      await tick(40);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/v1/retrieve');
+    expect(JSON.parse(String(init.body))).toEqual({
+      query: 'remediation window',
+      top_k: 8,
+      debug: true,
+    });
+
+    const params = document.body.querySelector('[data-testid="retrieval-params"]');
+    expect(params).not.toBeNull();
+    const paramsText = params?.textContent ?? '';
+    for (const label of ['top_k', 'pool', 'rrf_k', 'rerank', 'review_penalty', 'expand_adjacent', 'adjacent_window', 'min_dense_score']) {
+      expect(paramsText).toContain(label);
+    }
+    expect(paramsText).toContain('not applied here');
+
+    const labText = document.body.textContent ?? '';
+    expect(labText).toContain('msa.pdf');
+    expect(labText).toContain('hybrid');
+    for (const score of ['dense', 'bm25', 'rrf', 'final']) {
+      expect(labText).toContain(score);
+    }
+
+    act(() => hostRoot.unmount());
+    host.remove();
+  });
+
+  it('shows the loading state then the backend error detail', async () => {
+    let rejectRequest: ((reason: unknown) => void) | null = null;
+    const pending = new Promise<Response>((_resolve, reject) => {
+      rejectRequest = reject;
+    });
+    vi.stubGlobal('fetch', vi.fn(() => pending));
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const hostRoot = createRoot(host);
+
+    act(() => {
+      hostRoot.render(
+        <EvidenceLens
+          open
+          onClose={() => undefined}
+          tab="lab"
+          onTabChange={() => undefined}
+          sources={[]}
+          verification={null}
+          query="remediation window"
+        />,
+      );
+    });
+
+    const retrieveButton = () =>
+      [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
+        button.textContent?.includes('Retrieve'),
+      );
+
+    await act(async () => {
+      retrieveButton()?.click();
+      await tick(10);
+    });
+    expect(retrieveButton()?.disabled).toBe(true);
+
+    await act(async () => {
+      rejectRequest?.(new Error('socket hang up'));
+      await tick(40);
+    });
+
+    expect(document.body.textContent).toContain('Network request failed: socket hang up');
+    expect(retrieveButton()?.disabled).toBe(false);
 
     act(() => hostRoot.unmount());
     host.remove();

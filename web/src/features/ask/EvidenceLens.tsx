@@ -33,10 +33,17 @@ import { DRAWER_SLIDE, SCRIM_FADE, SPRING_GENTLE, SPRING_SNAPPY } from '../../co
 import type { GuardrailResult, SearchResult, VerificationSummary } from '../../core/types';
 import {
   asNumber,
+  buildRetrievePayload,
+  DEFAULT_RETRIEVAL_OVERRIDES,
+  EMPTY_RETRIEVAL_PARAMS,
   isRecord,
   normalizeGuardrailResult,
+  normalizeRetrievalParams,
   normalizeSearchResults,
+  RETRIEVAL_LIMITS,
   type EvidenceTab,
+  type RetrievalOverrides,
+  type RetrievalParams,
 } from './types';
 
 /* -------------------------------------------------------------------------- */
@@ -242,11 +249,22 @@ interface ChunkCardProps {
   flagged?: boolean;
 }
 
+/** Scores worth surfacing first: the fused result, then each retrieval stage. */
+const SCORE_ORDER = ['final', 'dense', 'bm25', 'rrf', 'rerank'] as const;
+
 function ChunkCard({ result, index, query, highlighted = false, flagged = false }: ChunkCardProps) {
   const [expanded, setExpanded] = useState(false);
   const rank = result.rank ?? index + 1;
   const isLong = result.text.length > 460;
-  const scoreEntries = Object.entries(result.scores).slice(0, 4);
+  const scoreEntries = useMemo(() => {
+    const order = (key: string): number => {
+      const position = (SCORE_ORDER as readonly string[]).indexOf(key);
+      return position === -1 ? SCORE_ORDER.length : position;
+    };
+    return Object.entries(result.scores)
+      .sort(([left], [right]) => order(left) - order(right))
+      .slice(0, 5);
+  }, [result.scores]);
 
   return (
     <article
@@ -475,12 +493,75 @@ function CitedEvidenceTab({
 interface LabState {
   status: 'idle' | 'loading' | 'done' | 'error';
   results: SearchResult[];
+  params: RetrievalParams;
   error: string | null;
   ms: number | null;
   timings: Record<string, number>;
 }
 
-const EMPTY_LAB: LabState = { status: 'idle', results: [], error: null, ms: null, timings: {} };
+const EMPTY_LAB: LabState = {
+  status: 'idle',
+  results: [],
+  params: EMPTY_RETRIEVAL_PARAMS,
+  error: null,
+  ms: null,
+  timings: {},
+};
+
+/** Params the backend reports on every Retrieve run, in display order. */
+const PARAM_ROWS: ReadonlyArray<{
+  key: keyof RetrievalParams;
+  label: string;
+  note?: string;
+}> = [
+  { key: 'top_k', label: 'top_k' },
+  { key: 'pool', label: 'pool' },
+  { key: 'rrf_k', label: 'rrf_k' },
+  { key: 'rerank', label: 'rerank' },
+  { key: 'review_penalty', label: 'review_penalty' },
+  { key: 'expand_adjacent', label: 'expand_adjacent' },
+  { key: 'adjacent_window', label: 'adjacent_window' },
+  { key: 'min_dense_score', label: 'min_dense_score', note: 'from settings · not applied here' },
+];
+
+function formatParamValue(value: number | boolean): string {
+  if (typeof value === 'boolean') return value ? 'on' : 'off';
+  return Number.isInteger(value) ? String(value) : value.toFixed(3);
+}
+
+/** Read-only echo of the parameters the backend actually used for a run. */
+function RetrievalParamsPanel({ params }: { params: RetrievalParams }) {
+  const rows = PARAM_ROWS.flatMap(({ key, label, note }) => {
+    const value = params[key];
+    return value === null ? [] : [{ key, label, note, value }];
+  });
+  if (rows.length === 0) return null;
+
+  return (
+    <div
+      data-testid="retrieval-params"
+      className="rounded-md border border-hairline bg-subtle/40 px-2.5 py-2"
+    >
+      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+        Effective params
+      </p>
+      <dl className="mt-1.5 flex flex-wrap gap-1">
+        {rows.map(({ key, label, note, value }) => (
+          <div
+            key={key}
+            className="inline-flex items-baseline gap-1 rounded-[5px] border border-hairline bg-elevated px-1.5 py-[2px]"
+          >
+            <dt className="font-mono text-[9.5px] text-ink-faint">{label}</dt>
+            <dd className="font-mono text-[9.5px] font-semibold text-ink">
+              {formatParamValue(value)}
+            </dd>
+            {note ? <span className="text-[9px] text-ink-faint">({note})</span> : null}
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
 
 function extractTimings(raw: unknown): Record<string, number> {
   if (!isRecord(raw)) return {};
@@ -496,7 +577,7 @@ function extractTimings(raw: unknown): Record<string, number> {
 
 function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
   const [query, setQuery] = useState(defaultQuery);
-  const [topK, setTopK] = useState(8);
+  const [overrides, setOverrides] = useState<RetrievalOverrides>(DEFAULT_RETRIEVAL_OVERRIDES);
   const [state, setState] = useState<LabState>(EMPTY_LAB);
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -524,13 +605,14 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
     try {
       const raw = await apiFetch<unknown>('/v1/retrieve', {
         method: 'POST',
-        body: JSON.stringify({ query: trimmed, top_k: topK, debug: true }),
+        body: JSON.stringify(buildRetrievePayload(trimmed, overrides)),
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
       setState({
         status: 'done',
         results: normalizeSearchResults(raw),
+        params: normalizeRetrievalParams(isRecord(raw) ? raw.params : null),
         error: null,
         ms: Math.round(performance.now() - startedAt),
         timings: extractTimings(raw),
@@ -548,7 +630,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
               : 'Retrieval failed',
       });
     }
-  }, [query, topK]);
+  }, [query, overrides]);
 
   const methodCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -585,15 +667,19 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
           </span>
           <input
             type="range"
-            min={1}
-            max={20}
+            min={RETRIEVAL_LIMITS.top_k.min}
+            max={RETRIEVAL_LIMITS.top_k.max}
             step={1}
-            value={topK}
+            value={overrides.top_k}
             aria-label="Chunks to retrieve"
-            onChange={(event) => setTopK(Number(event.target.value))}
+            onChange={(event) =>
+              setOverrides((current) => ({ ...current, top_k: Number(event.target.value) }))
+            }
             className="h-1 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-hairline [accent-color:var(--accent)]"
           />
-          <span className="tabular w-5 shrink-0 text-right text-[11px] font-semibold text-ink">{topK}</span>
+          <span className="tabular w-5 shrink-0 text-right text-[11px] font-semibold text-ink">
+            {overrides.top_k}
+          </span>
           <button
             type="button"
             onClick={() => void run()}
@@ -608,14 +694,72 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
             Retrieve
           </button>
         </div>
+
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-2">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] font-medium text-ink-muted">
+            <input
+              type="checkbox"
+              checked={overrides.expand}
+              onChange={(event) =>
+                setOverrides((current) => ({ ...current, expand: event.target.checked }))
+              }
+              className="h-3 w-3 cursor-pointer accent-[var(--accent)]"
+            />
+            expand
+          </label>
+
+          <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-ink-faint">
+            adjacent_window
+          </span>
+          <input
+            type="range"
+            min={RETRIEVAL_LIMITS.adjacent_window.min}
+            max={RETRIEVAL_LIMITS.adjacent_window.max}
+            step={1}
+            value={overrides.adjacent_window}
+            disabled={!overrides.expand}
+            aria-label="Adjacent chunk window"
+            onChange={(event) =>
+              setOverrides((current) => ({
+                ...current,
+                adjacent_window: Number(event.target.value),
+              }))
+            }
+            className="h-1 w-20 cursor-pointer appearance-none rounded-full bg-hairline [accent-color:var(--accent)] disabled:cursor-not-allowed disabled:opacity-40"
+          />
+          <span className="tabular text-[11px] font-semibold text-ink">
+            {overrides.expand ? overrides.adjacent_window : 'off'}
+          </span>
+
+          <label className="ml-auto inline-flex items-center gap-1.5 text-[10.5px] font-medium text-ink-muted">
+            rerank
+            <select
+              value={overrides.rerank === null ? 'default' : overrides.rerank ? 'on' : 'off'}
+              onChange={(event) =>
+                setOverrides((current) => ({
+                  ...current,
+                  rerank:
+                    event.target.value === 'default' ? null : event.target.value === 'on',
+                }))
+              }
+              aria-label="Rerank override"
+              className="rounded-[5px] border border-hairline bg-elevated px-1 py-[2px] font-mono text-[10px] text-ink outline-none focus:border-accent/40"
+            >
+              <option value="default">default</option>
+              <option value="on">on</option>
+              <option value="off">off</option>
+            </select>
+          </label>
+        </div>
       </div>
 
       {state.status === 'idle' ? (
         <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-hairline px-4 py-8 text-center">
           <FlaskConical className="h-5 w-5 text-ink-faint" strokeWidth={1.6} />
           <p className="max-w-[18rem] text-[11px] leading-relaxed text-ink-muted">
-            Run a raw retrieval query to inspect dense, lexical, and reranked chunk scores without
-            calling an LLM.
+            Run a raw retrieval query to inspect dense, lexical, and{' '}
+            {state.params.rerank === true ? 'reranked' : 'fused'} chunk scores without calling an
+            LLM.
           </p>
         </div>
       ) : null}
@@ -627,28 +771,31 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
       ) : null}
 
       {state.status === 'done' ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge
-            tone={state.results.length > 0 ? 'ok' : 'warn'}
-            size="sm"
-            label={`${state.results.length} chunks`}
-          />
-          {state.ms !== null ? (
-            <span className="tabular text-[10px] text-ink-muted">{state.ms}ms round trip</span>
-          ) : null}
-          {methodCounts.map(([method, count]) => (
-            <span
-              key={method}
-              className="rounded-pill border border-hairline bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] uppercase text-ink-muted"
-            >
-              {method} {count}
-            </span>
-          ))}
-          {Object.entries(state.timings).map(([key, value]) => (
-            <span key={key} className="rounded-pill bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted">
-              {key} {value}ms
-            </span>
-          ))}
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusBadge
+              tone={state.results.length > 0 ? 'ok' : 'warn'}
+              size="sm"
+              label={`${state.results.length} chunks`}
+            />
+            {state.ms !== null ? (
+              <span className="tabular text-[10px] text-ink-muted">{state.ms}ms round trip</span>
+            ) : null}
+            {methodCounts.map(([method, count]) => (
+              <span
+                key={method}
+                className="rounded-pill border border-hairline bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] uppercase text-ink-muted"
+              >
+                {method} {count}
+              </span>
+            ))}
+            {Object.entries(state.timings).map(([key, value]) => (
+              <span key={key} className="rounded-pill bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted">
+                {key} {value}ms
+              </span>
+            ))}
+          </div>
+          <RetrievalParamsPanel params={state.params} />
         </div>
       ) : null}
 
