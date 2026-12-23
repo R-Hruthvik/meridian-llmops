@@ -405,10 +405,11 @@ export function FloatingDock({ activeView, onNavigate }: FloatingDockProps) {
       aria-label="Primary"
       className="fixed inset-x-0 bottom-4 z-40 flex justify-center px-4 sm:bottom-6"
     >
+      {/* No entrance offset/fade: the dock must be visible on the first
+          paint of every view, Ask welcome included. */}
       <motion.div
-        initial={{ y: 64, opacity: 0 }}
+        initial={false}
         animate={{ y: 0, opacity: 1 }}
-        transition={{ ...SPRING_GENTLE, delay: 0.12 }}
         className="glass-panel relative flex items-center gap-0.5 rounded-pill border border-[color:var(--glass-border)] p-1.5 shadow-dock backdrop-blur-xl"
       >
         {/* glass sheen */}

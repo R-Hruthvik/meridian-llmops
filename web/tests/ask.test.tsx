@@ -194,6 +194,14 @@ describe('fresh Ask mount', () => {
     expect(composer).not.toBeNull();
     expect(composer?.placeholder).toBe('Ask anything about your corpus…');
     expect(host?.contains(composer)).toBe(true);
+
+    // The primary dock is present on the initial Ask mount, before any
+    // query, with every view reachable.
+    const dock = document.querySelector('nav[aria-label="Primary"]');
+    expect(dock).not.toBeNull();
+    for (const label of ['Ask', 'Vault', 'Ops', 'Settings']) {
+      expect(dock?.querySelector(`button[aria-label="${label}"]`)).not.toBeNull();
+    }
   });
 });
 
