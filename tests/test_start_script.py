@@ -2,7 +2,9 @@
 
 import os
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,6 +37,116 @@ def _check_qdrant(tmp_path: Path, extra_env: dict[str, str] | None = None):
         timeout=30,
         check=False,
     )
+
+
+def _wait_until(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def _read_pid(path: Path, timeout: float = 5.0) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            content = path.read_text().strip()
+            if content:
+                return int(content)
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for PID in {path}")
+
+
+def _kill_process_group(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return True
+    return state != "Z"
+
+
+def test_sigint_stops_wrapper_and_uvicorn_process_tree(tmp_path):
+    script = _copy_start_script(tmp_path)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    pid_dir = tmp_path / "pids"
+    pid_dir.mkdir()
+    uv = fake_bin / "uv"
+    uv.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "sync" ]; then exit 0; fi\n'
+        'if [ "${1:-}" = "run" ] && [ "${2:-}" = "python" ]; then shift 2; fi\n'
+        'if [ "${1:-}" = "-" ]; then cat >/dev/null; exit 0; fi\n'
+        'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "uvicorn" ]; then\n'
+        f'    printf "%s\\n" "$$" > "{pid_dir}/reloader.pid"\n'
+        "    sleep 300 &\n"
+        f'    printf "%s\\n" "$!" > "{pid_dir}/worker.pid"\n'
+        "    wait\n"
+        "    exit 0\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    uv.chmod(0o755)
+
+    env = _clean_env()
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["VECTOR_BACKEND"] = "qdrant_local"
+    env["API_KEYS"] = '{"test":{"tenant":"default","role":"admin"}}'
+    env["LITELLM_MASTER_KEY"] = "sk-test"
+    proc = subprocess.Popen(
+        ["bash", str(script), "--backend-only"],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    reloader_pid = worker_pid = None
+    try:
+        reloader_file = pid_dir / "reloader.pid"
+        worker_file = pid_dir / "worker.pid"
+        reloader_pid = _read_pid(reloader_file)
+        worker_pid = _read_pid(worker_file)
+
+        proc.send_signal(signal.SIGINT)
+
+        stdout, stderr = proc.communicate(timeout=5)
+        assert proc.returncode == 130, stderr
+        assert "All services stopped cleanly" in stdout
+        assert _wait_until(lambda: not _pid_alive(reloader_pid))
+        assert _wait_until(lambda: not _pid_alive(worker_pid))
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=5)
+        for pid in (reloader_pid, worker_pid):
+            if pid and _pid_alive(pid):
+                _kill_process_group(pid)
 
 
 def test_start_script_syntax():

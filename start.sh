@@ -346,20 +346,83 @@ fi
 
 BACKEND_PID=""
 FRONTEND_PID=""
+FOREGROUND_PID=""
+CLEANED_UP=0
 
-# Trap function to clean up background processes on Ctrl+C / kill
+# Run each child in its own process group so signals reach uvicorn's reloader and workers.
+if command -v setsid >/dev/null 2>&1; then
+    HAS_SETSID=1
+else
+    HAS_SETSID=0
+    set -m
+fi
+
+launch_in_group() {
+    if [ "$HAS_SETSID" = "1" ]; then
+        exec setsid "$@"
+    fi
+    exec "$@"
+}
+
+kill_process_group() {
+    local signal="$1" pid="$2"
+    [ -n "$pid" ] || return 0
+    kill "-$signal" -- "-$pid" 2>/dev/null || kill "-$signal" "$pid" 2>/dev/null || true
+}
+
+group_alive() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null
+}
+
+# Trap function to clean up child processes on Ctrl+C / kill
 cleanup() {
+    if [ "$CLEANED_UP" = "1" ]; then
+        return
+    fi
+    CLEANED_UP=1
+    trap '' INT TERM
     echo -e "\n${YELLOW}Shutting down Meridian services...${NC}"
-    if [ -n "$BACKEND_PID" ]; then
-        kill "$BACKEND_PID" 2>/dev/null || true
-    fi
-    if [ -n "$FRONTEND_PID" ]; then
-        kill "$FRONTEND_PID" 2>/dev/null || true
-    fi
+    local pids=("$BACKEND_PID" "$FRONTEND_PID" "$FOREGROUND_PID")
+    local pid attempt alive
+    for pid in "${pids[@]}"; do
+        kill_process_group TERM "$pid"
+    done
+    for attempt in {1..50}; do
+        alive=0
+        for pid in "${pids[@]}"; do
+            if group_alive "$pid"; then
+                alive=1
+                break
+            fi
+        done
+        if [ "$alive" = "0" ]; then
+            break
+        fi
+        sleep 0.1
+    done
+    for pid in "${pids[@]}"; do
+        if group_alive "$pid"; then
+            kill_process_group KILL "$pid"
+        fi
+    done
     wait 2>/dev/null || true
     echo -e "${GREEN}All services stopped cleanly.${NC}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+run_foreground() {
+    local pid status=0
+    launch_in_group "$@" &
+    pid=$!
+    FOREGROUND_PID="$pid"
+    wait "$pid" || status=$?
+    FOREGROUND_PID=""
+    return "$status"
+}
 
 if [ "$MODE" = "prod" ]; then
     ensure_python_deps
@@ -372,7 +435,7 @@ if [ "$MODE" = "prod" ]; then
     echo -e "${BLUE}API Documentation: http://localhost:${PORT}/docs${NC}"
     echo -e "${YELLOW}Press Ctrl+C to stop the server.${NC}\n"
 
-    $PYTHON_CMD -m uvicorn services.rag_engine.app:app --host "$HOST" --port "$PORT"
+    run_foreground $PYTHON_CMD -m uvicorn services.rag_engine.app:app --host "$HOST" --port "$PORT"
 
 elif [ "$MODE" = "backend" ]; then
     ensure_python_deps
@@ -380,7 +443,7 @@ elif [ "$MODE" = "backend" ]; then
     echo -e "${BLUE}API Documentation: http://localhost:${PORT}/docs${NC}"
     echo -e "${YELLOW}Press Ctrl+C to stop.${NC}\n"
 
-    $PYTHON_CMD -m uvicorn services.rag_engine.app:app --host "$HOST" --port "$PORT" --reload
+    run_foreground $PYTHON_CMD -m uvicorn services.rag_engine.app:app --host "$HOST" --port "$PORT" --reload
 
 elif [ "$MODE" = "gateway" ]; then
     ensure_python_deps
@@ -388,7 +451,7 @@ elif [ "$MODE" = "gateway" ]; then
     echo -e "${BLUE}API Documentation: http://localhost:${GATEWAY_PORT}/docs${NC}"
     echo -e "${YELLOW}Press Ctrl+C to stop.${NC}\n"
 
-    $PYTHON_CMD -m uvicorn services.gateway.app:app --host "$HOST" --port "$GATEWAY_PORT" --reload
+    run_foreground $PYTHON_CMD -m uvicorn services.gateway.app:app --host "$HOST" --port "$GATEWAY_PORT" --reload
 
 elif [ "$MODE" = "dev" ]; then
     ensure_python_deps
@@ -397,12 +460,12 @@ elif [ "$MODE" = "dev" ]; then
 
     # Start backend
     echo -e "${GREEN}1. Launching FastAPI Backend on http://${HOST}:${PORT}...${NC}"
-    $PYTHON_CMD -m uvicorn services.rag_engine.app:app --host "$HOST" --port "$PORT" --reload &
+    launch_in_group $PYTHON_CMD -m uvicorn services.rag_engine.app:app --host "$HOST" --port "$PORT" --reload &
     BACKEND_PID=$!
 
     # Start frontend
     echo -e "${GREEN}2. Launching Vite Frontend on http://localhost:${VITE_PORT}...${NC}"
-    npm --prefix web run dev -- --port "$VITE_PORT" --host &
+    launch_in_group npm --prefix web run dev -- --port "$VITE_PORT" --host &
     FRONTEND_PID=$!
 
     sleep 1
