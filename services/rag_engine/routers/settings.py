@@ -9,9 +9,10 @@ taking effect.
 import asyncio
 import time
 from typing import Any, cast
+from urllib.parse import urlparse, urlunparse
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from packages.core.errors import ProviderError
@@ -74,9 +75,77 @@ class TestAndFetchModelsRequest(BaseModel):
     model: str | None = None
 
 
+def _sanitize_url(value: Any) -> Any:
+    """Strip userinfo credentials from a URL for display; other values pass through."""
+    if not isinstance(value, str) or not value:
+        return value
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return value
+    if not parsed.username and not parsed.password:
+        return value
+    netloc = parsed.netloc.rsplit("@", 1)[-1]
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
+def _provider_reachability(
+    resolved: dict[str, Any], service_status: Any
+) -> dict[str, Any]:
+    """Separate active-provider reachability from the LiteLLM proxy verdict.
+
+    Settings reads never probe a provider (the llm/test endpoint does that
+    live), so a non-LiteLLM active provider reports ``not_checked`` rather
+    than borrowing the proxy's startup-probe result. The proxy entry comes
+    from the startup service_status probe; an unprobed entry is also
+    ``not_checked``.
+    """
+    litellm_entry: dict[str, Any] = {}
+    if isinstance(service_status, dict):
+        entry = service_status.get("litellm")
+        if isinstance(entry, dict):
+            litellm_entry = entry
+    litellm_reachable: bool | None = None
+    if litellm_entry.get("status") not in (None, "unknown") and isinstance(
+        litellm_entry.get("reachable"), bool
+    ):
+        litellm_reachable = litellm_entry["reachable"]
+    litellm_status = (
+        "not_checked"
+        if litellm_reachable is None
+        else ("reachable" if litellm_reachable else "unreachable")
+    )
+
+    provider = str(resolved.get("provider") or "").lower()
+    if provider == "mock":
+        active_reachable: bool | None = True
+        active_status = "mock"
+    elif provider == "litellm":
+        active_reachable = litellm_reachable
+        active_status = litellm_status
+    else:
+        active_reachable = None
+        active_status = "not_checked"
+
+    return {
+        "active_provider": provider,
+        "active_provider_reachable": active_reachable,
+        "active_provider_status": active_status,
+        "active_provider_via_litellm_proxy": provider == "litellm",
+        "litellm_proxy_reachable": litellm_reachable,
+        "litellm_proxy_status": litellm_status,
+    }
+
+
 @router.get("/v1/settings/llm")
-async def get_llm_settings(tenant_id: str = Depends(require_admin)):
-    """Returns the current LLM configuration (keys never exposed)."""
+async def get_llm_settings(request: Request, tenant_id: str = Depends(require_admin)):
+    """Returns the current LLM configuration (keys never exposed).
+
+    Reachability is reported per component: ``active_provider_*`` describes
+    the provider actually in use, ``litellm_proxy_*`` describes the local
+    LiteLLM proxy from the startup probe, and the two are never conflated.
+    URLs are returned with any userinfo credentials stripped.
+    """
     resolved = _resolve_active_llm_config_with_secrets()
     provider_names = ("openai", "anthropic", "groq", "openrouter", "deepseek", "ollama", "custom")
     provider_flags = {
@@ -89,17 +158,30 @@ async def get_llm_settings(tenant_id: str = Depends(require_admin)):
     }
     if resolved["provider"] in provider_flags and resolved.get("api_key"):
         provider_flags[resolved["provider"]] = True
+    app_state = getattr(getattr(request, "app", None), "state", None)
+    reachability = _provider_reachability(
+        resolved, getattr(app_state, "service_status", None)
+    )
     # Return all settings EXCEPT api keys - never expose any key information
     safe_settings = {
         "active_provider": resolved["provider"],
         "default_model": resolved["model"],
-        "base_url": resolved["base_url"],
-        "litellm_base_url": _runtime_llm_settings.get("litellm_base_url"),
-        "custom_base_url": _runtime_llm_settings.get("custom_base_url"),
+        "base_url": _sanitize_url(resolved["base_url"]),
+        "litellm_base_url": _sanitize_url(_runtime_llm_settings.get("litellm_base_url")),
+        "custom_base_url": _sanitize_url(_runtime_llm_settings.get("custom_base_url")),
         "provider_models": _runtime_llm_settings.get("provider_models"),
         "provider_available_models": _runtime_llm_settings.get("provider_available_models"),
         # Add configured status for each provider (True/False, no key info)
         "providers_configured": provider_flags,
+        # Active-provider reachability, kept separate from LiteLLM proxy status.
+        "active_provider_reachable": reachability["active_provider_reachable"],
+        "active_provider_status": reachability["active_provider_status"],
+        "active_provider_via_litellm_proxy": reachability[
+            "active_provider_via_litellm_proxy"
+        ],
+        "litellm_proxy_reachable": reachability["litellm_proxy_reachable"],
+        "litellm_proxy_status": reachability["litellm_proxy_status"],
+        "provider_status": reachability,
     }
     return safe_settings
 

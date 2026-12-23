@@ -13,6 +13,12 @@ HEADERS = {"X-API-Key": RETRIEVE_API_KEY, "X-Tenant-Id": "retrieve-tenant"}
 
 @pytest.fixture
 def seeded_retriever(monkeypatch):
+    # FakeEmbedder cosine scores sit far below the production 0.60 floor;
+    # disable it by default (as the query fixtures do) so these tests
+    # exercise retrieval, then opt into floors explicitly where tested.
+    from packages.core.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "min_dense_score", 0.0)
     monkeypatch.setenv(
         "API_KEYS", json.dumps({RETRIEVE_API_KEY: {"tenant": "retrieve-tenant", "role": "user"}})
     )
@@ -146,10 +152,36 @@ def test_retrieve_applies_optional_overrides(client):
     assert params["rerank"] is False
 
 
+def test_retrieve_min_dense_score_applies_settings_floor_and_override(client, monkeypatch):
+    from packages.core.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "min_dense_score", 0.99)
+
+    floored = client.post(
+        "/v1/retrieve",
+        headers=HEADERS,
+        json={"query": "What is Qdrant?", "top_k": 3},
+    )
+    assert floored.status_code == 200
+    assert floored.json()["chunks"] == []
+    assert floored.json()["params"]["min_dense_score"] == pytest.approx(0.99)
+
+    overridden = client.post(
+        "/v1/retrieve",
+        headers=HEADERS,
+        json={"query": "What is Qdrant?", "top_k": 3, "min_dense_score": 0.0},
+    )
+    assert overridden.status_code == 200
+    assert overridden.json()["chunks"]
+    assert overridden.json()["params"]["min_dense_score"] == pytest.approx(0.0)
+
+
 @pytest.mark.parametrize(
     "body",
     [
         {"query": "x", "top_k": 0},
+        {"query": "x", "min_dense_score": -0.1},
+        {"query": "x", "min_dense_score": 1.5},
         {"query": "x", "top_k": 21},
         {"query": "x", "expand": True, "adjacent_window": 0},
         {"query": "x", "expand": True, "adjacent_window": 6},

@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -55,7 +55,30 @@ class GuardrailCheckRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=100000)
 
 
-@router.get("/v1/guardrails/check", response_model=GuardrailResult, deprecated=True)
+class GuardrailCheckResult(GuardrailResult):
+    """Guardrail result plus which rails actually ran for this check.
+
+    Additive over :class:`GuardrailResult`: existing fields are unchanged,
+    so older clients keep working. The check endpoints evaluate input
+    rails only, and say so instead of implying input/output coverage.
+    """
+
+    rails_checked: list[str] = Field(
+        default_factory=list, description="Guardrail rails evaluated for this check"
+    )
+    mode: Literal["input", "output", "both"] = Field(
+        "input", description="Which guardrail side(s) evaluated the text"
+    )
+
+
+def _input_check_result(text: str) -> GuardrailCheckResult:
+    result = input_guardrails.evaluate(text)
+    return GuardrailCheckResult(
+        **result.model_dump(), rails_checked=["input"], mode="input"
+    )
+
+
+@router.get("/v1/guardrails/check", response_model=GuardrailCheckResult, deprecated=True)
 async def check_guardrails_get(
     text: str,
     tenant_id: str = Depends(require_user),
@@ -63,17 +86,23 @@ async def check_guardrails_get(
     """Legacy query-string form; use POST to keep submitted text out of URLs.
 
     Served here too because the browser reaches the rag engine directly.
+    Evaluates the input rails only; the response reports that via
+    ``rails_checked``/``mode``.
     """
-    return input_guardrails.evaluate(text)
+    return _input_check_result(text)
 
 
-@router.post("/v1/guardrails/check", response_model=GuardrailResult)
+@router.post("/v1/guardrails/check", response_model=GuardrailCheckResult)
 async def check_guardrails_post(
     payload: GuardrailCheckRequest,
     tenant_id: str = Depends(require_user),
 ):
-    """Evaluate text against the shared input guardrails."""
-    return input_guardrails.evaluate(payload.text)
+    """Evaluate text against the input guardrails only.
+
+    The response reports which rails ran (``rails_checked``/``mode``) so
+    callers do not mistake this for an input+output evaluation.
+    """
+    return _input_check_result(payload.text)
 
 
 class RetrieveRequest(BaseModel):
@@ -104,6 +133,13 @@ class RetrieveRequest(BaseModel):
     )
     rerank: bool | None = Field(
         None, description="Force reranking on or off; default follows the configured reranker"
+    )
+    min_dense_score: float | None = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Dense score floor; chunks with a dense score below it are "
+        "excluded (default: configured floor, 0 disables)",
     )
 
 
@@ -138,6 +174,12 @@ async def retrieve_endpoint(
         overrides["adjacent_window"] = payload.adjacent_window
     if payload.rerank is not None:
         overrides["rerank"] = payload.rerank
+    effective_min_dense_score = (
+        payload.min_dense_score
+        if payload.min_dense_score is not None
+        else _settings.min_dense_score
+    )
+    overrides["min_dense_score"] = effective_min_dense_score
     result = retriever.retrieve(
         payload.query,
         top_k=payload.top_k,
@@ -147,7 +189,7 @@ async def retrieve_endpoint(
         session_id=payload.session_id,
         **overrides,
     )
-    params = {**result.params, "min_dense_score": _settings.min_dense_score}
+    params = {**result.params, "min_dense_score": effective_min_dense_score}
     return {
         "query": result.query,
         "top_k": result.top_k,
