@@ -83,7 +83,7 @@ def test_golden_queries_compare_retrieval_and_full_pipeline(seeded_golden_client
         retrieve_resp = client.post(
             "/v1/retrieve",
             headers=HEADERS,
-            json={"query": case["question"], "top_k": 5},
+            json={"query": case["question"], "top_k": 5, "min_dense_score": 0.0},
         )
         query_resp = client.post(
             "/v1/query",

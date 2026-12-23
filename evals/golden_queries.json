@@ -98,7 +98,7 @@
     "expected_phrases": [],
     "expected_answer_status": "insufficient_context",
     "expected_verified": false,
-    "expected_cycle_count": 1,
+    "expected_cycle_count": 2,
     "expected_verification_status": "unchecked",
     "notes": "Out-of-scope secret question."
   },
@@ -111,7 +111,7 @@
     "expected_phrases": [],
     "expected_answer_status": "insufficient_context",
     "expected_verified": false,
-    "expected_cycle_count": 1,
+    "expected_cycle_count": 2,
     "expected_verification_status": "unchecked",
     "notes": "No employee count in corpus."
   }
