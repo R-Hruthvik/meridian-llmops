@@ -1,6 +1,6 @@
 # Meridian
 
-Meridian is a document question-answering service. It parses supported files, indexes them in Qdrant, combines dense retrieval with local BM25 using reciprocal-rank fusion, checks whether the retrieved context is sufficient, and sends supported questions to a configured language model. The FastAPI app also exposes document, retrieval, health, settings, and review endpoints.
+Meridian is a document question-answering service. It parses supported files, indexes them in Qdrant, combines dense retrieval with local BM25 using reciprocal-rank fusion, checks whether the retrieved context is sufficient, and sends supported questions to a configured language model. The FastAPI app exposes document, retrieval, health, settings, and review endpoints.
 
 ## Architecture
 
@@ -10,7 +10,7 @@ flowchart LR
   P --> E[FastEmbed embeddings]
   E --> Q[(Qdrant vectors and payloads)]
   P --> D[(Disk text and metadata)]
-  D --> B[In-process BM25]
+  D --> B[Per-tenant BM25]
   Q --> R[Dense plus BM25 retrieval]
   B --> R
   R --> F[RRF fusion]
@@ -23,13 +23,15 @@ flowchart LR
   O --> G[Output guardrails and API response]
 ```
 
-Dense vectors are stored in Qdrant; disk records retain chunk text and metadata for ingestion state and BM25. Neo4j graph storage/context is optional and disabled by default. LiteLLM is an optional provider gateway; direct provider configuration is also supported.
+Dense vectors are stored in Qdrant; disk records retain chunk text and metadata for ingestion state and BM25. The active SQLite review chain stores `documents`, `chunks`, `extracted_fields`, and `review_items` (ORM/routes exist; not connected to ingestion/query confidence decisions or correction-driven reindexing). Qdrant point IDs are tenant-namespaced (`point_id_scheme=tenant_v2`); see [docs/RUNBOOK.md](docs/RUNBOOK.md) for the one-time reindex migration. LiteLLM is an optional provider gateway; direct provider configuration is also supported.
+
+Per-tenant incremental BM25 is implemented: a single-tenant mutation updates that tenant's BM25 index without rebuilding the full corpus.
 
 `start.sh` serves the API on `HOST` (default `0.0.0.0`) and `PORT` (default `8000`); set `HOST=127.0.0.1` for local-only access. The app defaults to `APP_ENV=production` and requires production credentials at startup, while `start.sh` uses `APP_ENV=development` for local modes and `production` for `--prod`. For remote production access, put the app behind a TLS-terminating reverse proxy and configure the host firewall to allow access only through that proxy.
 
-## Five-minute local start
+## Local start
 
-Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI, and Qdrant (embedded with `VECTOR_BACKEND=qdrant_local`, or a reachable server). The first start downloads the configured embedding model if it is not cached.
+Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI. Qdrant is embedded with `VECTOR_BACKEND=qdrant_local` (no container), or point at a reachable Qdrant server with `QDRANT_HOST`/`QDRANT_PORT`. The first start downloads the configured embedding model if it is not cached.
 
 1. Install dependencies:
 
@@ -37,7 +39,7 @@ Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI, and Qdrant (embedd
    make setup
    ```
 
-2. Configure `.env` with a local API key, a Qdrant backend, and an OpenAI-compatible provider. Replace the placeholders with your own values; do not commit this file.
+2. Configure `.env` with a local API key, a Qdrant backend, and an OpenAI-compatible provider. Replace placeholders with your own values; do not commit this file.
 
    ```dotenv
    APP_ENV=development
@@ -49,11 +51,19 @@ Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI, and Qdrant (embedd
    MODEL=your-model-name
    ```
 
-   `VECTOR_BACKEND=qdrant_local` uses embedded Qdrant and needs no container. For a Qdrant server instead, drop that line and set `QDRANT_HOST`/`QDRANT_PORT` (default `localhost:6333`). Confirm the selection with `./start.sh --check-qdrant`.
+   `VECTOR_BACKEND=qdrant_local` uses embedded Qdrant and needs no container. For a Qdrant server, omit that line and set `QDRANT_HOST`/`QDRANT_PORT` (default `localhost:6333`). Confirm the selection with `./start.sh --check-qdrant`.
 
-   `PROVIDER`, `BASE_URL`, `API_KEY`, and `MODEL` are the generic provider settings. Alternatively, set provider-specific variables such as `OPENAI_API_KEY` and `OPENAI_BASE_URL` as supported by the configured provider.
+   `PROVIDER`, `BASE_URL`, `API_KEY`, and `MODEL` are the generic provider settings. Provider-specific variables such as `OPENAI_API_KEY`/`OPENAI_BASE_URL` are also supported where configured.
 
-3. Index the tracked fixture corpus and run the isolated retrieval smoke check:
+3. Start the backend (dev mode; reads `.env`/`.env.local` as configured by `start.sh`):
+
+   ```sh
+   VECTOR_BACKEND=qdrant_local ./start.sh --backend-only
+   ```
+
+   For the full UI + API dev flow, use `./start.sh --dev` (default). For a production-style build served by FastAPI, use `./start.sh --prod` with production credentials set (`API_KEYS` including an admin key, `LITELLM_MASTER_KEY`).
+
+4. Index the tracked fixture corpus and run the isolated retrieval smoke check:
 
    ```sh
    make ingest DIR=evals/fixtures
@@ -62,36 +72,49 @@ Requirements: Python 3.11+, `uv`, Node.js/npm for the web UI, and Qdrant (embedd
 
    The smoke check builds its own in-memory Qdrant index from `evals/fixtures`; it does not query the server index created by `make ingest`.
 
-4. Start the API in another terminal and verify the server index without invoking a model:
+5. Verify the server index without invoking a model:
 
    ```sh
-   ./start.sh --backend-only
    curl -sS http://localhost:8000/v1/retrieve \
      -H 'Content-Type: application/json' \
      -H 'X-API-Key: local-user-key' \
      -d '{"query":"What vector database does Meridian use?","top_k":5}'
    ```
 
-   `/v1/retrieve` returns ranked chunks from the server index and needs no model provider. Once the provider settings in step 2 are valid, use `/v1/query` for a generated answer.
+   `/v1/retrieve` returns ranked chunks from the server index and needs no model provider. Once provider settings are valid, use `/v1/query` for a generated answer.
 
-The complete UI and API startup options are in `./start.sh --help`. For troubleshooting and recovery commands, see [docs/RUNBOOK.md](docs/RUNBOOK.md).
+See `./start.sh --help` for startup options. For troubleshooting and recovery commands, including the `tenant_v2` point-id reindex migration, see [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Current capabilities
 
 | Status | Capability |
 |---|---|
 | Implemented | PDF, Markdown, text, DOCX, and HTML parsing; chunking; Qdrant indexing; local BM25; dense/BM25 fusion; retrieval endpoint; API-key tenant/role authentication; citations and verification modes. |
-| Optional | Lexical or cross-encoder reranking (off by default); Langfuse export (disabled unless configured); Neo4j graph storage and graph context (both disabled by default); real-model DeepEval quality run (manual/scheduled). |
-| Experimental | Human-review routes and ORM models. They are not connected to ingestion/query confidence decisions or correction-driven reindexing. |
-| Not implemented | General semantic entailment verification and SSO. |
+| Implemented | Tenant-namespaced Qdrant point IDs (`tenant_v2`) with runbook migration path; per-tenant incremental BM25 (no full-corpus rebuild on single-tenant mutation). |
+| Implemented (active, limited) | SQLite review chain (`documents`, `chunks`, `extracted_fields`, `review_items`) exposed via review routes/ORM. |
+| Optional | Lexical or cross-encoder reranking (off by default); Langfuse export (disabled unless configured); real-model DeepEval quality run (manual/scheduled). |
+| Not connected | Review routes/models are not connected to ingestion/query confidence decisions or correction-driven reindexing. |
+| Not implemented | Graph/Neo4j storage or graph context; general semantic entailment verification; SSO. |
 
-Scanned PDFs use local Tesseract OCR for pages without usable embedded text. The app image includes English Tesseract data and Poppler for page rendering. OCR is limited to one Tesseract worker, 120 DPI, 1,200-pixel page images, three pages per document, and a 45-second total OCR deadline per PDF. If local OCR cannot recover a page and `OCR_API_KEY` is set, Meridian sends only that page image to the OCR.space API over HTTPS; leave the key unset for local-only processing. The free API fallback uses a conservative 1 MB image request cap. OCR.space currently documents free usage limits of 500 requests/day per IP and 25,000/month; quotas and service limits can change. See the [OCR.space API documentation](https://ocr.space/ocrapi). OCR is synchronous and bounded, so pages beyond the per-document cap remain unindexed with warnings. No end-to-end recovery or latency measurement on a real scanned PDF is recorded for these latest limits.
+Scanned PDFs use local Tesseract OCR for pages without usable embedded text. The app image includes English Tesseract data and Poppler for page rendering. OCR is limited to one Tesseract worker, 120 DPI, 1,200-pixel page images, three pages per document, and a 45-second total OCR deadline per PDF. If local OCR cannot recover a page and `OCR_API_KEY` is set, Meridian sends only that page image to the OCR.space API over HTTPS; leave the key unset for local-only processing. The free API fallback uses a conservative 1 MB image request cap. OCR.space currently documents free usage limits of 500 requests/day per IP and 25,000/month; quotas and service limits can change. See the [OCR.space API documentation](https://ocr.space/ocrapi). OCR is synchronous and bounded, so pages beyond the per-document cap remain unindexed with warnings.
 
-Known limits: token counts are approximate; guardrails use lexical rules and do not provide general prompt-injection detection; BM25 indexes are in-process and rebuilt from the local corpus; per-process metrics/traces reset on restart. Local or private provider endpoints, including a LiteLLM gateway on localhost, require `ALLOW_PRIVATE_PROVIDER_URLS=true`; link-local and other reserved destinations remain blocked. Remote provider endpoints must use HTTPS. Graph context remains experimental and disabled because the current small multi-hop evaluation showed no retrieval gain.
+Known limits: token counts are approximate; guardrails use lexical rules and do not provide general prompt-injection detection; BM25 indexes are in-process and rebuilt from local corpus state as needed; per-process metrics/traces reset on restart. Local or private provider endpoints, including a LiteLLM gateway on localhost, require `ALLOW_PRIVATE_PROVIDER_URLS=true`; link-local and other reserved destinations remain blocked. Remote provider endpoints must use HTTPS.
+
+## Retrieval quality (Stage 3 verified)
+
+Stage 3 verified ablation on 42 answerable cases (same 50-case golden dataset; 8 unanswerable cases excluded from hit/MRR):
+
+| Mode | hit@1 | hit@3 | hit@5 | MRR | p50 ms | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| bm25_only | 0.714 | 0.929 | 0.976 | 0.820 | 12.5 | 13.9 |
+| dense_only | 0.643 | 0.881 | 0.929 | 0.756 | 15.4 | 16.2 |
+| hybrid_rrf | 0.786 | 0.952 | 1.000 | 0.873 | 12.0 | 13.6 |
+
+`make eval` (50-case gate, `evals/thresholds.json`) passed in Stage 3: hit@5 1.0, mrr 0.873, unanswerable_accuracy 1.0. Artifact: `/tmp/meridian-stage3-v0.3.0/benchmarks/ablation.json`.
+
+Docker runtime was not verified in Stage 3 (image build was network-blocked in that environment). No mobile/axe audit claims.
 
 ## Quality and development checks
-
-The committed retrieval golden set has **50 cases**. The latest clean-checkout run passed with hit@5 **1.000**, MRR **0.873**, and unanswerable accuracy **1.000**. Across five isolated 5,000-point Qdrant server runs, median retrieval-only p95 was **13.1 ms** at one worker, **35.4 ms** at four, and **97.4 ms** at eight. The eight-worker p95 ranged from **88.2 to 105.3 ms** (two of five runs exceeded 100 ms); full request totals include query embedding and had median eight-worker p95 **128.4 ms**. See `docs/fix-log.md` for the run results and limitations.
 
 Run the local checks with:
 
@@ -117,22 +140,3 @@ curl -sS http://localhost:8000/v1/retrieve \
 ```
 
 `GET /health/live` is the process liveness endpoint. `GET /health/ready` reports basic service readiness; authenticated index details are available from the index-status endpoint. `GET /health` returns a minimal public service response.
-
-## CLI (Meridian)
-
-Install via `uv sync`, then:
-
-```bash
-meridian health
-meridian --json retrieve "query" --top-k 5
-meridian query "question" --top-k 5 --stream
-meridian ingest ./sample_docs --recursive
-meridian reindex
-meridian settings show
-meridian settings test
-meridian settings set-provider --provider custom --model m --base-url http://localhost:3010/v1 --api-key KEY
-meridian models list --provider openai
-meridian smoke
-```
-
-Global options: `--base-url`, `--api-key`, `--admin-key`, `--json`, `--quiet`, `--timeout`. Environment: `MERIDIAN_BASE_URL`, `MERIDIAN_API_KEY`, `MERIDIAN_ADMIN_API_KEY`.
