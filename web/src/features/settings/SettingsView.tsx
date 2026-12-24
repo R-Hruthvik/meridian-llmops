@@ -68,6 +68,14 @@ function asBool(value: unknown, fallback = false): boolean {
   return fallback;
 }
 
+function asNullableBool(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
 function firstString(...values: unknown[]): string | null {
   for (const value of values) {
     if (typeof value === 'string' && value.trim().length > 0) return value.trim();
@@ -243,6 +251,20 @@ export function normalizeLLMSettings(raw: unknown): LLMSettingsResponse | null {
     ? (firstString(activeRaw['id'], activeRaw['provider'], activeRaw['name']) ?? 'unknown')
     : asString(activeRaw, 'unknown');
 
+  /* Reachability is reported per component by the backend; fall back to the
+     nested `provider_status` object when top-level fields are absent. Absent
+     fields stay `null` (not checked) — never upgraded to a green verdict. */
+  const nested = isRecord(raw['provider_status']) ? raw['provider_status'] : {};
+  const reach = (key: string): unknown => (raw[key] !== undefined ? raw[key] : nested[key]);
+  const providerStatus = {
+    active_provider: asNullableString(nested['active_provider']) ?? activeProvider,
+    active_provider_reachable: asNullableBool(reach('active_provider_reachable')),
+    active_provider_status: asNullableString(reach('active_provider_status')),
+    active_provider_via_litellm_proxy: asNullableBool(reach('active_provider_via_litellm_proxy')),
+    litellm_proxy_reachable: asNullableBool(reach('litellm_proxy_reachable')),
+    litellm_proxy_status: asNullableString(reach('litellm_proxy_status')),
+  };
+
   return {
     active_provider: activeProvider,
     default_model: asString(raw['default_model'] ?? raw['model'], ''),
@@ -252,7 +274,30 @@ export function normalizeLLMSettings(raw: unknown): LLMSettingsResponse | null {
     provider_models: stringMap(raw['provider_models']),
     provider_available_models: arrayMap(raw['provider_available_models']),
     providers_configured: providersConfigured,
+    active_provider_reachable: providerStatus.active_provider_reachable,
+    active_provider_status: providerStatus.active_provider_status,
+    active_provider_via_litellm_proxy: providerStatus.active_provider_via_litellm_proxy,
+    litellm_proxy_reachable: providerStatus.litellm_proxy_reachable,
+    litellm_proxy_status: providerStatus.litellm_proxy_status,
+    provider_status: providerStatus,
   };
+}
+
+export interface ReachabilityBadge {
+  tone: StatusTone;
+  label: string;
+}
+
+/** Backend reachability words → badge. Unknown/unprobed is neutral, never ok. */
+export function reachabilityStatus(
+  reachable: boolean | null | undefined,
+  status: string | null | undefined,
+): ReachabilityBadge {
+  const word = (status ?? '').trim().toLowerCase().replace(/-/g, '_');
+  if (word === 'mock') return { tone: 'ok', label: 'mock' };
+  if (reachable === true || word === 'reachable') return { tone: 'ok', label: 'reachable' };
+  if (reachable === false || word === 'unreachable') return { tone: 'fail', label: 'unreachable' };
+  return { tone: 'neutral', label: 'not checked' };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -635,6 +680,14 @@ export function SettingsView() {
   /* ---------------- derived ---------------- */
   const providers = useMemo(() => normalizeProviders(providersRaw, settings), [providersRaw, settings]);
   const activeProvider = settings?.active_provider ?? null;
+  const providerReach = reachabilityStatus(
+    settings?.active_provider_reachable,
+    settings?.active_provider_status,
+  );
+  const proxyReach = reachabilityStatus(
+    settings?.litellm_proxy_reachable,
+    settings?.litellm_proxy_status,
+  );
   const selectedStatus = providers.find((provider) => provider.id === selected) ?? null;
   const selectedMeta = providerMeta(selected);
   const baseline = useMemo(() => initialFor(selected, settings, providers), [selected, settings, providers]);
@@ -888,12 +941,20 @@ export function SettingsView() {
                 <p className="mt-1 text-[12px] text-ink-muted">No provider configured yet.</p>
               )}
             </div>
-            <StatusBadge
-              tone={settings ? 'ok' : 'neutral'}
-              size="sm"
-              label={settings ? 'gateway online' : 'Not checked'}
-              pulse={Boolean(settings)}
-            />
+            <div className="flex shrink-0 flex-col items-end gap-1">
+              <StatusBadge
+                tone={providerReach.tone}
+                size="sm"
+                label={`Provider · ${providerReach.label}`}
+                pulse={providerReach.tone === 'ok'}
+              />
+              <StatusBadge
+                tone={proxyReach.tone}
+                size="sm"
+                label={`LiteLLM proxy · ${proxyReach.label}`}
+                pulse={proxyReach.tone === 'ok'}
+              />
+            </div>
           </div>
 
           {settings ? (
