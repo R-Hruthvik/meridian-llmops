@@ -398,14 +398,6 @@ class HybridRetriever:
                 "review_penalty": 1.0,
                 "final": candidate.rrf,
             }
-            dense_score = candidate.scores.get("dense")
-            if (
-                candidate.scores.get("bm25") is None
-                and isinstance(dense_score, (int, float))
-                and not isinstance(dense_score, bool)
-                and float(dense_score) <= 0.0
-            ):
-                continue
             candidates.append((chunk, scores))
 
         if reranker is not None and candidates:

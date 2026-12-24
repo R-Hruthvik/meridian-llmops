@@ -409,7 +409,8 @@ def test_hybrid_tenant_update_and_remove_document_are_tenant_scoped():
 
     chunk_a2 = _tenant_chunk("h-a2", "doc-ha2", "tenant-a", "tideline harbor lantern")
     vector_store.upsert_chunks([chunk_a2], embedder.embed_passages([chunk_a2.text]))
-    retriever.update_chunks([chunk_a, chunk_a2], tenant_id="tenant-a")
+    vector_store.delete_document("doc-ha", "tenant-a")
+    retriever.update_chunks([chunk_a2], tenant_id="tenant-a")
 
     assert retriever.bm25_index is index
     assert index._tenant_bm25["tenant-b"] is b_bm25
