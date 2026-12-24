@@ -20,6 +20,7 @@ import EvidenceLens, {
 } from '../src/features/ask/EvidenceLens';
 import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
+  answerStatusRefusal,
   buildRetrievePayload,
   DEFAULT_ASK_CONTROLS,
   documentTitlesFromPayload,
@@ -244,6 +245,27 @@ describe('formatting helpers', () => {
 
     expect(samplePromptsForTitles([])).toEqual([...GENERIC_SAMPLE_PROMPTS]);
     expect(samplePromptsForTitles(['  ', ''])).toEqual([...GENERIC_SAMPLE_PROMPTS]);
+  });
+
+  it('derives refusal from answer_status and parses retry warnings defensively', () => {
+    const refused = normalizeQueryResponse({
+      ...ENVELOPE,
+      refusal: false,
+      answer_status: 'refused',
+      retry_warnings: ['rate limited', 'timeout'],
+    });
+    expect(refused?.refusal).toBe(true);
+    expect(refused?.retry_warnings).toEqual(['rate limited', 'timeout']);
+
+    const insufficient = normalizeQueryResponse({ ...ENVELOPE, answer_status: 'insufficient_context' });
+    expect(insufficient?.refusal).toBe(true);
+    expect(answerStatusRefusal('insufficient_context')).toBe('insufficient');
+    expect(answerStatusRefusal('answered')).toBeNull();
+
+    expect(normalizeQueryResponse({ ...ENVELOPE, retry_warnings: 'single warning' })?.retry_warnings).toEqual([
+      'single warning',
+    ]);
+    expect(normalizeQueryResponse(ENVELOPE)?.retry_warnings).toEqual([]);
   });
 
   it('normalizes RRF against the 2/(k+1) ceiling, defaulting k to 60', () => {
@@ -1363,6 +1385,83 @@ describe('retrieval lab contract', () => {
 
     expect(document.body.textContent).toContain('Network request failed: socket hang up');
     expect(retrieveButton()?.disabled).toBe(false);
+
+    act(() => hostRoot.unmount());
+    host.remove();
+  });
+});
+
+describe('AskView refusal/warnings polish', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows refusal badge, cited-vs-retrieved counts, warnings, and one cycle label', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/v1/documents')
+          ? Response.json({ documents: [] })
+          : stream.response,
+      ),
+    );
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const hostRoot = createRoot(host);
+
+    act(() => {
+      hostRoot.render(
+        <AuthProvider>
+          <AskView />
+        </AuthProvider>,
+      );
+    });
+
+    const textarea = host.querySelector('textarea');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      setter?.call(textarea, 'What is missing?');
+      textarea?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      host
+        .querySelector('form')
+        ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await tick(40);
+    });
+
+    const refusalEnvelope = {
+      ...ENVELOPE,
+      answer: 'I cannot answer from the available context.',
+      answer_status: 'refused',
+      refusal: false,
+      verified: false,
+      cycle_count: 3,
+      source_chunks: [CHUNK, { ...CHUNK, chunk_id: 'chunk_2', id: 'chunk_2', source_id: 'src_2' }],
+      degraded_reason: 'retrieval degraded',
+      retry_warnings: ['rate limited', 'timeout'],
+      verification: { status: 'unchecked', passed: false, scope: 'unchecked', checks: [] },
+    };
+
+    await act(async () => {
+      stream.send('retrieval_complete', { detail: 'hybrid · 2', results: refusalEnvelope.source_chunks });
+      stream.send('token', { text: 'I cannot answer from the available context.' });
+      stream.send('done', refusalEnvelope);
+      stream.close();
+      await tick(120);
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Refused');
+    expect(text).not.toContain('Not checked');
+    expect(text).toContain('Evidence · 0 cited · 2 retrieved');
+    expect(text).toContain('retrieval degraded');
+    expect(text).toContain('Retry warning: rate limited');
+    expect(text).toContain('Retry warning: timeout');
+    // Single cycle label (answer card meta) — no duplicate badge.
+    expect(text.match(/3 cycles/g)?.length ?? 0).toBe(1);
 
     act(() => hostRoot.unmount());
     host.remove();

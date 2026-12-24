@@ -681,6 +681,29 @@ describe('IndexTelemetryPanel', () => {
     expect(harness.paths()).toContain('/v1/metrics');
   });
 
+  it('pluralizes a single vector collection as "1 collection"', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/v1/index/status': () => ({
+          ...INDEX_STATUS,
+          vector: {
+            ...INDEX_STATUS.vector,
+            collections: ['meridian_chunks'],
+            points_per_collection: { meridian_chunks: 1000 },
+            total_points: 1000,
+          },
+        }),
+      }),
+    );
+
+    mount(<IndexTelemetryPanel />);
+    await waitFor(() => document.body.textContent?.includes('1,000') === true, 'single collection');
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('collection');
+    expect(text).not.toContain('collections');
+  });
+
   it('refreshes every probe on demand', async () => {
     mount(<IndexTelemetryPanel />);
     await waitFor(() => document.body.textContent?.includes('Qdrant') === true, 'first load');

@@ -46,6 +46,7 @@ export interface AskMessage {
   elapsedMs: number | null;
   error: string | null;
   degradedReason: string | null;
+  retryWarnings: string[];
   refusal: boolean;
   /** True when the SSE transport failed and `POST /v1/query` produced the answer. */
   usedFallback: boolean;
@@ -367,6 +368,23 @@ function normalizeEntities(input: unknown): Entity[] {
   });
 }
 
+export type RefusalAnswerStatus = 'refused' | 'insufficient';
+
+/** Explicit refusal-family outcomes from `answer_status`, when reported. */
+export function answerStatusRefusal(
+  status: string | null | undefined,
+): RefusalAnswerStatus | null {
+  const value = (status ?? '').trim().toLowerCase();
+  if (value === 'refused') return 'refused';
+  if (value.startsWith('insufficient')) return 'insufficient';
+  return null;
+}
+
+function normalizeRetryWarnings(input: unknown): string[] {
+  if (typeof input === 'string') return input.trim().length > 0 ? [input.trim()] : [];
+  return asStringArray(input);
+}
+
 /**
  * A terminal SSE frame may carry the whole envelope, a partial one, or only an
  * answer string. This produces a complete `QueryResponse` either way, so callers
@@ -389,6 +407,7 @@ export function normalizeQueryResponse(input: unknown): NormalizedQueryResponse 
 
   if (!looksLikeResponse) return null;
 
+  const answerStatus = asString(input.answer_status, 'answered');
   const serving = isRecord(input.serving) ? input.serving : {};
   const review = isRecord(input.review_status) ? input.review_status : {};
   const timings = isRecord(input.timings_ms) ? input.timings_ms : {};
@@ -406,7 +425,7 @@ export function normalizeQueryResponse(input: unknown): NormalizedQueryResponse 
     entities: normalizeEntities(input.entities),
     cycle_count: asNumber(input.cycle_count, 0),
     verified: input.verified === true,
-    refusal: input.refusal === true,
+    refusal: input.refusal === true || answerStatusRefusal(answerStatus) !== null,
     execution_time_ms: asNumber(input.execution_time_ms, 0),
     degraded_reason:
       input.degraded_reason === null || input.degraded_reason === undefined
@@ -429,7 +448,8 @@ export function normalizeQueryResponse(input: unknown): NormalizedQueryResponse 
         serving.model === null || serving.model === undefined ? null : asString(serving.model),
       fresh: serving.fresh === true,
     },
-    answer_status: asString(input.answer_status, 'answered'),
+    answer_status: answerStatus,
+    retry_warnings: normalizeRetryWarnings(input.retry_warnings),
     verification,
     debug: isRecord(input.debug) ? input.debug : {},
     sources,

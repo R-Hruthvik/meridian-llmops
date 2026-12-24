@@ -59,6 +59,7 @@ import EvidenceLens, {
 } from './EvidenceLens';
 import PipelinePulse from './PipelinePulse';
 import {
+  answerStatusRefusal,
   CONTROL_LIMITS,
   DEFAULT_ASK_CONTROLS,
   documentTitlesFromPayload,
@@ -846,6 +847,14 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
   const citedCount = [...citationIndices(message.content)].filter(
     (index) => index >= 1 && index <= sources.length,
   ).length;
+  const refusalKind =
+    answerStatusRefusal(response?.answer_status) ??
+    (message.refusal ? 'refused' : null);
+  const degradedReason = message.degradedReason ?? response?.degraded_reason ?? null;
+  const retryWarnings =
+    message.retryWarnings.length > 0
+      ? message.retryWarnings
+      : (response?.retry_warnings ?? []);
 
   return (
     <motion.div
@@ -859,19 +868,24 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
         streaming={streaming}
         startedAt={message.startedAt}
         elapsedMs={latency}
-        cycles={response?.cycle_count ?? null}
-        degradedReason={message.degradedReason}
+        degradedReason={degradedReason}
         className="self-start"
       />
 
       <div className="rounded-lg border border-hairline bg-elevated/80 p-3.5 shadow-hairline backdrop-blur-xl">
         <div className="mb-3 flex flex-wrap items-center gap-1.5">
-          <StatusBadge
-            tone={verificationTone(verification)}
-            size="sm"
-            label={verificationPillLabel(verification)}
-          />
-          {message.refusal ? <StatusBadge tone="warn" size="sm" label="refusal" /> : null}
+          {refusalKind === 'refused' ? (
+            <StatusBadge tone="fail" size="sm" label="Refused" />
+          ) : refusalKind === 'insufficient' ? (
+            <StatusBadge tone="warn" size="sm" label="Insufficient context" />
+          ) : null}
+          {!refusalKind || (verification && verification.status !== 'unchecked') ? (
+            <StatusBadge
+              tone={verificationTone(verification)}
+              size="sm"
+              label={verificationPillLabel(verification)}
+            />
+          ) : null}
           {message.status === 'aborted' ? (
             <StatusBadge tone="warn" size="sm" label="aborted" />
           ) : null}
@@ -903,10 +917,17 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
           </div>
         </div>
 
-        {message.degradedReason ? (
-          <p className="mb-3 rounded-[7px] border border-warn/30 bg-warn-soft px-2.5 py-1.5 text-[11px] text-warn-ink">
-            {message.degradedReason}
-          </p>
+        {degradedReason || retryWarnings.length > 0 ? (
+          <div className="mb-3 rounded-[7px] border border-warn/30 bg-warn-soft px-2.5 py-1.5 text-[11px] text-warn-ink">
+            {degradedReason ? <p>{degradedReason}</p> : null}
+            {retryWarnings.length > 0 ? (
+              <ul className={degradedReason ? 'mt-1 flex flex-col gap-0.5' : 'flex flex-col gap-0.5'}>
+                {retryWarnings.map((warning, index) => (
+                  <li key={`${warning}-${index}`}>Retry warning: {warning}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
         ) : null}
 
         <div role="status" aria-live="polite">
@@ -934,11 +955,7 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
         <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2.5">
           <LensButton
             icon={Files}
-            label={
-              citedCount > 0 && sources.length > 0
-                ? `Evidence · ${citedCount} cited · ${sources.length} retrieved`
-                : `Evidence · ${sources.length}`
-            }
+            label={`Evidence · ${citedCount} cited · ${sources.length} retrieved`}
             onClick={() => onOpenLens(message.id, 'cited')}
             accent
           />

@@ -184,6 +184,7 @@ function createAssistantMessage(id: string, startedAt: number): AskMessage {
     elapsedMs: null,
     error: null,
     degradedReason: null,
+    retryWarnings: [],
     refusal: false,
     usedFallback: false,
   };
@@ -238,6 +239,7 @@ export function useAskStream(): UseAskStreamResult {
         elapsedMs: null,
         error: null,
         degradedReason: null,
+        retryWarnings: [],
         refusal: false,
         usedFallback: false,
       };
@@ -306,6 +308,7 @@ export function useAskStream(): UseAskStreamResult {
           verification: normalized.verification,
           refusal: normalized.refusal,
           degradedReason: normalized.degraded_reason ?? null,
+          retryWarnings: normalized.retry_warnings ?? [],
         }));
         return true;
       };

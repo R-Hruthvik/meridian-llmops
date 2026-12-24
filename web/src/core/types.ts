@@ -73,6 +73,8 @@ export interface QueryResponse {
   refusal: boolean;
   execution_time_ms: number;
   degraded_reason?: string | null;
+  /** Lane 1C retry diagnostics when present; absent on older backends. */
+  retry_warnings?: string[] | null;
   serving_provider?: string | null;
   serving_model?: string | null;
   serving: ServingProvenance;
