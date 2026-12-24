@@ -9,7 +9,6 @@ from types import ModuleType
 import pytest
 
 from packages.core.models import Chunk
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.observability.langfuse_client import LangfuseTracer
 from services.rag_engine.retrieval.hybrid import RankedChunk, RetrievalResult
@@ -102,7 +101,6 @@ async def test_langfuse_generation_context_wraps_provider_call_and_exports_usage
     provider = Provider()
     graph = build_rag_agent_graph(
         retriever=Retriever(),
-        graph_store=KnowledgeGraphStore(in_memory=True),
         llm_client=provider,
         llm_config_getter=lambda: {"model": "gpt-4o-mini", "provider": "test-provider"},
         verify_mode="off",

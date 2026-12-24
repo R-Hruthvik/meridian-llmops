@@ -144,13 +144,6 @@ export interface IndexStatusResponse {
     is_fallback: boolean;
     detail: string;
   };
-  graph: {
-    node_count: number | null;
-    relationship_count: number | null;
-    entity_index_size: number | null;
-    is_fallback: boolean;
-    detail: string;
-  };
   lexical: {
     corpus_size: number | null;
     document_count: number | null;

@@ -18,7 +18,6 @@ from services.ingestion.storage import get_default_storage_root
 from services.rag_engine.deps import require_admin, require_user
 from services.rag_engine.index_inspector import build_index_status
 from services.rag_engine.routers._state import (
-    graph_store_ref,
     ingestion_pipeline_ref,
     retriever_ref,
     tracer_ref,
@@ -49,7 +48,6 @@ class OpsIndexStatus(IndexStatusResponse):
 # Resolve shared services through the aggregation module at call time so tests
 # that rebind ``routers.api.<name>`` are honoured.
 vector_store = vector_store_ref
-graph_store = graph_store_ref
 ingestion_pipeline = ingestion_pipeline_ref
 retriever = retriever_ref
 tracer = tracer_ref
@@ -83,16 +81,6 @@ def _storage_layout() -> StorageLayout | None:
         return None
 
 
-def _graph_status() -> str:
-    """Coarse graph backend state: disabled, ok, degraded or fallback.
-
-    ``disabled`` is not an outage: the graph was not requested. Never raises,
-    because health must always answer.
-    """
-    try:
-        return str(getattr(graph_store, "backend_status", "unknown"))
-    except Exception:  # noqa: BLE001
-        return "unknown"
 
 
 @router.get("/health/live")
@@ -103,17 +91,16 @@ async def health_live():
 
 @router.get("/health/ready")
 async def health_ready(request: Request):
-    """Return the serving-readiness bit plus the graph backend state."""
-    graph = _graph_status()
+    """Return the serving-readiness bit."""
     try:
         qdrant_health = await asyncio.to_thread(vector_store.health)
         consistency = getattr(request.app.state, "index_consistency", None)
         index_ok = consistency.ok if consistency is not None else False
         embedder = getattr(ingestion_pipeline, "embedder", None)
         ready = qdrant_health.get("status") == "ready" and index_ok and embedder is not None
-        return {"ready": bool(ready), "graph": graph}
+        return {"ready": bool(ready)}
     except Exception:  # noqa: BLE001
-        return {"ready": False, "graph": graph}
+        return {"ready": False}
 
 
 async def _count_vector_chunks(store, tenant_id: str) -> int:
@@ -136,7 +123,6 @@ async def health_check(
     tenant_id = await require_user(x_api_key=x_api_key, x_tenant_id=x_tenant_id)
     return {
         **response,
-        "graph": _graph_status(),
         # Non-admin storage summary on this already user-accessible response:
         # backend mode only (never paths or secrets) beside the tenant-scoped
         # live counts below, which any authenticated user already receives.
@@ -169,7 +155,6 @@ async def get_index_status(tenant_id: str = Depends(require_admin)):
     async with AsyncSessionLocal() as db:
         status = await build_index_status(
             vector_store=vector_store,
-            graph_store=graph_store,
             retriever=retriever,
             db=db,
         )

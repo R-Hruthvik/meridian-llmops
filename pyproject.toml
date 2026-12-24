@@ -17,7 +17,6 @@ dependencies = [
     "langgraph>=0.0.30",
     "langchain-core>=0.1.30",
     "qdrant-client==1.11.3",
-    "neo4j>=5.18.0",
     "rank-bm25>=0.2.2",
     "numpy>=1.26.0",
     "pypdf>=4.1.0",

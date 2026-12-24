@@ -5,7 +5,6 @@ import asyncio
 import pytest
 
 from packages.core.models import Chunk
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.retrieval.hybrid import RankedChunk, RetrievalResult
 from tests.fakes import FakeStreamingLLM
@@ -29,7 +28,6 @@ def _build_graph(llm: FakeStreamingLLM):
     )
     return build_rag_agent_graph(
         retriever=_FixedRetriever(chunk),
-        graph_store=KnowledgeGraphStore(in_memory=True),
         llm_client=llm,
         min_dense_score=0.70,
         verify_mode="citations",

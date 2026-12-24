@@ -13,7 +13,6 @@ web/ (React + Vite) ──HTTP/SSE──> services/rag_engine (FastAPI :8000)
                                       ├── in-process BM25 index
                                       ├── SQLite app DB (verified_rag.db: review queue tables
                                       │   documents/chunks/extracted_fields/review_items)
-                                      └── optional Neo4j graph
 
 services/gateway (FastAPI :8001) ──> LiteLLMClient ──> provider
                                       └── input/output guardrails

@@ -3,7 +3,7 @@
  *
  * One panel, four signals:
  *   • `GET /health` + `GET /health/ready`  → liveness / readiness strip
- *   • `GET /v1/index/status`               → 4-store bento grid (vector, graph,
+ *   • `GET /v1/index/status`               → store bento grid (vector,
  *                                            lexical, relational) + reachability
  *   • `POST /v1/reindex`                   → rebuild with live elapsed + result
  *   • `GET /v1/metrics`                    → collapsible raw counters/timings
@@ -22,7 +22,6 @@ import {
   Database,
   Layers,
   Loader2,
-  Network,
   RefreshCw,
   RotateCw,
   Search,
@@ -116,8 +115,6 @@ export interface HealthSnapshot {
   detail: string | null;
   latencyMs: number | null;
   checks: Array<{ name: string; ok: boolean }>;
-  /** Coarse graph backend state: ok | fallback | disabled | degraded. */
-  graph: string | null;
 }
 
 function normalizeChecks(raw: unknown): Array<{ name: string; ok: boolean }> {
@@ -158,7 +155,6 @@ export function normalizeHealth(raw: unknown, latencyMs: number | null = null): 
     detail: firstString(record['detail'], record['message'], record['description']),
     latencyMs,
     checks: normalizeChecks(record['checks'] ?? record['components'] ?? record['dependencies']),
-    graph: firstString(record['graph']),
   };
 }
 
@@ -173,19 +169,14 @@ export function normalizeReadiness(raw: unknown, latencyMs: number | null = null
   );
   const inferred = checks.length > 0 ? checks.every((check) => check.ok) : null;
   const ready = explicit ?? inferred ?? statusTone(status) === 'ok';
-  const graph = firstString(record['graph']);
-  /* A requested-but-unserved graph is a warning even when the core is ready. */
-  const graphDegraded = graph !== null && /^(degraded|fallback)$/i.test(graph);
-
   return {
     status,
-    tone: ready && !graphDegraded ? 'ok' : 'warn',
+    tone: ready ? 'ok' : 'warn',
     ready,
     version: firstString(record['version']),
     detail: firstString(record['detail'], record['message']),
     latencyMs,
     checks,
-    graph,
   };
 }
 
@@ -193,9 +184,9 @@ export function normalizeReadiness(raw: unknown, latencyMs: number | null = null
 /* Index status                                                               */
 /* -------------------------------------------------------------------------- */
 
-export type BackendKey = 'vector' | 'graph' | 'lexical' | 'relational';
+export type BackendKey = 'vector' | 'lexical' | 'relational';
 
-const BACKEND_KEYS: BackendKey[] = ['vector', 'graph', 'lexical', 'relational'];
+const BACKEND_KEYS: BackendKey[] = ['vector', 'lexical', 'relational'];
 
 export interface Reachability {
   label: 'Online' | 'Fallback' | 'Offline' | 'Disabled' | 'Degraded' | 'Unknown';
@@ -212,13 +203,6 @@ function emptyIndexStatus(): IndexStatusResponse {
       is_fallback: false,
       detail: '',
     },
-    graph: {
-      node_count: null,
-      relationship_count: null,
-      entity_index_size: null,
-      is_fallback: false,
-      detail: '',
-    },
     lexical: { corpus_size: null, document_count: null, is_fallback: false, detail: '' },
     relational: { dialect: null, tables: [], total_rows: 0, is_fallback: false, detail: '' },
     backends: {},
@@ -231,7 +215,6 @@ export function normalizeIndexStatus(raw: unknown): IndexStatusResponse | null {
   const base = emptyIndexStatus();
 
   const vector = isRecord(raw['vector']) ? raw['vector'] : {};
-  const graph = isRecord(raw['graph']) ? raw['graph'] : {};
   const lexical = isRecord(raw['lexical']) ? raw['lexical'] : {};
   const relational = isRecord(raw['relational']) ? raw['relational'] : {};
 
@@ -299,13 +282,6 @@ export function normalizeIndexStatus(raw: unknown): IndexStatusResponse | null {
       is_fallback: asBool(vector['is_fallback']),
       detail: asString(vector['detail']),
     },
-    graph: {
-      node_count: asNumber(graph['node_count'] ?? graph['nodes']),
-      relationship_count: asNumber(graph['relationship_count'] ?? graph['relationships']),
-      entity_index_size: asNumber(graph['entity_index_size']),
-      is_fallback: asBool(graph['is_fallback']),
-      detail: asString(graph['detail']),
-    },
     lexical: {
       corpus_size: asNumber(lexical['corpus_size'] ?? lexical['chunks']),
       document_count: asNumber(lexical['document_count'] ?? lexical['documents']),
@@ -328,18 +304,8 @@ export function normalizeIndexStatus(raw: unknown): IndexStatusResponse | null {
 export function backendReachability(
   status: IndexStatusResponse | null,
   key: BackendKey,
-  graphState: string | null = null,
 ): Reachability {
   if (!status) return { label: 'Unknown', tone: 'neutral' };
-
-  /* `/health/ready` knows why the graph is absent: disabled is a choice, not
-     an outage, so it must never render as Offline. */
-  if (key === 'graph' && graphState) {
-    const state = graphState.trim().toLowerCase();
-    if (state === 'disabled') return { label: 'Disabled', tone: 'neutral' };
-    if (state === 'degraded') return { label: 'Degraded', tone: 'fail' };
-    if (state === 'fallback') return { label: 'Fallback', tone: 'warn' };
-  }
 
   const entry = status.backends[key];
   if (entry) {
@@ -353,25 +319,14 @@ export function backendReachability(
 
 export interface StoreTally {
   online: number;
-  fallback: number;
-  offline: number;
-  disabled: number;
-  degraded: number;
+  total: number;
 }
 
-export function onlineCount(
-  status: IndexStatusResponse | null,
-  graphState: string | null = null,
-): StoreTally {
-  const tally: StoreTally = { online: 0, fallback: 0, offline: 0, disabled: 0, degraded: 0 };
+export function onlineCount(status: IndexStatusResponse | null): StoreTally {
+  const tally: StoreTally = { online: 0, total: BACKEND_KEYS.length };
   if (!status) return tally;
   for (const key of BACKEND_KEYS) {
-    const reach = backendReachability(status, key, key === 'graph' ? graphState : null);
-    if (reach.label === 'Online') tally.online += 1;
-    else if (reach.label === 'Fallback') tally.fallback += 1;
-    else if (reach.label === 'Offline') tally.offline += 1;
-    else if (reach.label === 'Disabled') tally.disabled += 1;
-    else if (reach.label === 'Degraded') tally.degraded += 1;
+    if (backendReachability(status, key).label === 'Online') tally.online += 1;
   }
   return tally;
 }
@@ -925,27 +880,21 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
     }
   }, [metrics]);
 
-  const graphState = readiness?.graph ?? null;
   const reach = useMemo(
     () => ({
       vector: backendReachability(index, 'vector'),
-      graph: backendReachability(index, 'graph', graphState),
       lexical: backendReachability(index, 'lexical'),
       relational: backendReachability(index, 'relational'),
     }),
-    [graphState, index],
+    [index],
   );
 
-  const tally = useMemo(() => onlineCount(index, graphState), [graphState, index]);
-  /* A required store that is really down must show up in the top strip, not
-     only on its card. Disabled stores are a choice and never count here. */
-  const offlineStores = tally.offline + tally.degraded;
+  const tally = useMemo(() => onlineCount(index), [index]);
+  const offlineStores = reach ? Object.values(reach).filter((r) => r.label === 'Offline' || r.label === 'Degraded').length : 0;
   const readinessNote =
     offlineStores > 0
       ? `${offlineStores} store${offlineStores === 1 ? '' : 's'} offline`
-      : graphState === 'disabled' && readiness?.ready
-        ? 'ready · graph disabled'
-        : undefined;
+      : undefined;
   const highlights = useMemo(() => metricHighlights(metrics ?? []), [metrics]);
   const running = reindex.status === 'running';
   /* Single source of truth for the offline state: when the index read fails and
@@ -1012,13 +961,10 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
         </p>
         <p className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted">
           <span className="tabular font-medium text-ink">
-            {tally.online}/{BACKEND_KEYS.length - tally.disabled}
+            {tally.online}/{tally.total}
           </span>
           online
-          {tally.fallback > 0 ? <span className="text-warn-ink">· {tally.fallback} fallback</span> : null}
-          {tally.degraded > 0 ? <span className="text-fail-ink">· {tally.degraded} degraded</span> : null}
-          {tally.offline > 0 ? <span className="text-fail-ink">· {tally.offline} offline</span> : null}
-          {tally.disabled > 0 ? <span className="text-ink-muted">· {tally.disabled} disabled</span> : null}
+          {offlineStores > 0 ? <span className="text-fail-ink">· {offlineStores} offline</span> : null}
         </p>
       </div>
 
@@ -1096,26 +1042,6 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
                     detail={index.vector.detail}
                   />,
                   <BackendCard
-                    key="graph"
-                    title="Knowledge Graph"
-                    store="Neo4j"
-                    icon={Network}
-                    reach={reach.graph}
-                    isFallback={index.graph.is_fallback && reach.graph.label !== 'Disabled'}
-                    primaryLabel="nodes"
-                    primaryValue={index.graph.node_count}
-                    stats={[
-                      { label: 'relationships', value: index.graph.relationship_count },
-                      { label: 'entity index', value: index.graph.entity_index_size },
-                    ]}
-                    breakdown={[]}
-                    detail={
-                      reach.graph.label === 'Disabled'
-                        ? 'Graph backend disabled by configuration; counts come from the in-process graph, not Neo4j.'
-                        : index.graph.detail
-                    }
-                  />,
-                  <BackendCard
                     key="lexical"
                     title="Lexical"
                     store="BM25"
@@ -1171,7 +1097,7 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
               Rebuild index
             </h3>
             <p className="mt-0.5 max-w-lg text-[11.5px] leading-relaxed text-ink-muted">
-              Re-streams every chunk into the vector, graph and lexical stores. Retrieval stays
+              Re-streams every chunk into the vector and lexical stores. Retrieval stays
               online against the previous snapshot until the rebuild commits.
             </p>
           </div>

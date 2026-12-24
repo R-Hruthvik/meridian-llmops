@@ -108,7 +108,6 @@ class LiveRef:
 
 index_gate_ref = LiveRef("_index_gate")
 vector_store_ref = LiveRef("vector_store")
-graph_store_ref = LiveRef("graph_store")
 ingestion_pipeline_ref = LiveRef("ingestion_pipeline")
 retriever_ref = LiveRef("retriever")
 tracer_ref = LiveRef("tracer")
@@ -154,7 +153,6 @@ def _default_services() -> dict[str, Any]:
 
 _settings = _ServiceProxy("settings")
 vector_store = _ServiceProxy("vector_store")
-graph_store = _ServiceProxy("graph_store")
 ingestion_pipeline = _ServiceProxy("ingestion_pipeline")
 tracer = _ServiceProxy("tracer")
 retriever = _ServiceProxy("retriever")

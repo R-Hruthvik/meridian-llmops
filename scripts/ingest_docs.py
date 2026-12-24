@@ -63,7 +63,7 @@ def ingest_directory(
                 print(f"  ❌ Connection error ingesting '{title}': {e}")
 
     print(
-        f"\n🎉 Ingestion complete: {success_count}/{len(files)} documents successfully indexed into Qdrant & Neo4j."
+        f"\n🎉 Ingestion complete: {success_count}/{len(files)} documents successfully indexed into Qdrant."
     )
 
 

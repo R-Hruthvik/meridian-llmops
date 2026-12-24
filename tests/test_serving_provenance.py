@@ -136,7 +136,6 @@ async def test_client_records_empty_upstream_content_as_unusable(monkeypatch):
 @pytest.fixture
 def seeded_client(monkeypatch, tmp_path):
     from packages.core.settings import Settings
-    from services.ingestion.graph_store import KnowledgeGraphStore
     from services.ingestion.pipeline import IngestionPipeline
     from services.rag_engine import app as app_module
     from services.rag_engine.agent.graph import build_rag_agent_graph
@@ -157,9 +156,8 @@ def seeded_client(monkeypatch, tmp_path):
     # Provenance tests own their corpus; earlier API tests persist unrelated documents.
     embedder = FakeEmbedder(384)
     store = make_vector_store(embedder)
-    graph_store = KnowledgeGraphStore(in_memory=True)
     pipeline = IngestionPipeline(
-        vector_store=store, embedder=embedder, graph_store=graph_store, storage_root=tmp_path
+        vector_store=store, embedder=embedder, storage_root=tmp_path
     )
     pipeline.ingest_text(
         title="Serving Provenance Fixture",
@@ -172,7 +170,6 @@ def seeded_client(monkeypatch, tmp_path):
         bm25_index=BM25Index(pipeline.storage.load_all_chunks()),
     )
     monkeypatch.setattr(app_module, "vector_store", store)
-    monkeypatch.setattr(app_module, "graph_store", graph_store)
     monkeypatch.setattr(app_module, "ingestion_pipeline", pipeline)
     monkeypatch.setattr(app_module, "retriever", isolated_retriever)
     monkeypatch.setitem(globals(), "retriever", isolated_retriever)
@@ -183,11 +180,9 @@ def seeded_client(monkeypatch, tmp_path):
         "agent_graph",
         build_rag_agent_graph(
             retriever=isolated_retriever,
-            graph_store=graph_store,
             llm_client=query_client,
             llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
             min_dense_score=0.0,
-            graph_enabled=app_module._core_get_settings().graph_enabled,
             debug_log_prompts=app_module._core_get_settings().debug_log_prompts,
         ),
     )
@@ -282,11 +277,9 @@ def test_insufficient_context_does_not_claim_a_model_served_it(seeded_client, mo
         "agent_graph",
         build_rag_agent_graph(
             retriever=app_module.retriever,
-            graph_store=app_module.graph_store,
             llm_client=app_module.llm_client,
             llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
             min_dense_score=settings.min_dense_score,
-            graph_enabled=settings.graph_enabled,
         ),
     )
     _stub_upstream(monkeypatch, lambda _q: "Bananas are a fruit grown in tropical climates.")
@@ -359,17 +352,14 @@ def test_typed_provider_error_is_returned_as_http_json(seeded_client, monkeypatc
                 "custom", 502, "Provider custom returned HTTP 401", "invalid credentials"
             )
 
-    settings = app_module._core_get_settings()
     monkeypatch.setattr(
         app_module,
         "agent_graph",
         build_rag_agent_graph(
             retriever=app_module.retriever,
-            graph_store=app_module.graph_store,
             llm_client=FailingClient(),
             llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
             min_dense_score=0.0,
-            graph_enabled=settings.graph_enabled,
         ),
     )
     response = seeded_client.post(

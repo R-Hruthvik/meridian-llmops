@@ -168,12 +168,10 @@ function DocumentCard({
   document,
   onInspect,
   onDelete,
-  graphDisabled = false,
-}: {
+ }: {
   document: DocumentSummary;
   onInspect: () => void;
   onDelete: () => void;
-  graphDisabled?: boolean;
 }) {
   const chunkLabel =
     document.chunk_count === undefined
@@ -232,20 +230,7 @@ function DocumentCard({
               <span>{sizeLabel}</span>
             </>
           ) : null}
-          {graphDisabled ? (
-            <>
-              <span className="opacity-40">·</span>
-              <span title="Graph extraction is disabled on the server">graph off</span>
-            </>
-          ) : document.entity_count !== undefined ? (
-            <>
-              <span className="opacity-40">·</span>
-              <span>
-                {document.entity_count.toLocaleString()}{' '}
-                {document.entity_count === 1 ? 'entity' : 'entities'}
-              </span>
-            </>
-          ) : null}
+
         </span>
         <div className="flex items-center gap-2">
           <span className="text-[10px] text-ink-faint">{formatDate(document.created_at)}</span>
@@ -571,7 +556,6 @@ export function VaultView() {
   const { tenantId } = useAuth();
 
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
-  const [graphDisabled, setGraphDisabled] = useState(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);
 
@@ -631,26 +615,6 @@ export function VaultView() {
     void load();
   }, [load, tenantId]);
 
-  /* Graph state is independent of the catalog load: when the server reports
-     the graph disabled, cards say "graph off" instead of implying extraction
-     ran and found nothing. Absent/failing readiness keeps counts as-is. */
-  useEffect(() => {
-    let cancelled = false;
-    apiFetch<unknown>('/health/ready')
-      .then((raw) => {
-        if (cancelled || !isRecord(raw)) return;
-        const state = [raw['graph'], raw['graph_status'], raw['graph_state']].find(
-          (value): value is string => typeof value === 'string',
-        );
-        setGraphDisabled(state?.trim().toLowerCase() === 'disabled');
-      })
-      .catch(() => {
-        if (!cancelled) setGraphDisabled(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   /* ---- derived ---------------------------------------------------------- */
   const formats = useMemo(() => {
@@ -960,7 +924,6 @@ export function VaultView() {
             <DocumentCard
               key={document.id}
               document={document}
-              graphDisabled={graphDisabled}
               onInspect={() => inspect(document)}
               onDelete={() => setConfirm({ kind: 'delete', document })}
             />

@@ -49,7 +49,6 @@ async def test_f11_provider_failure_is_not_returned_as_refusal(monkeypatch):
     monkeypatch.delenv("APP_ENV", raising=False)
     from packages.core.errors import ProviderError
     from packages.core.models import Chunk
-    from services.ingestion.graph_store import KnowledgeGraphStore
     from services.rag_engine.agent.graph import build_rag_agent_graph
     from services.rag_engine.retrieval.hybrid import RankedChunk, RetrievalResult
 
@@ -63,7 +62,6 @@ async def test_f11_provider_failure_is_not_returned_as_refusal(monkeypatch):
                 query, top_k, [RankedChunk(chunk, 1, {"dense": 0.9, "bm25": 0.0, "final": 0.01})]
             )
 
-    graph_store = KnowledgeGraphStore(in_memory=True)
 
     class FailingClient:
         async def chat_completion(self, **kwargs):
@@ -71,7 +69,7 @@ async def test_f11_provider_failure_is_not_returned_as_refusal(monkeypatch):
                 "custom", 502, "Provider custom returned HTTP 401", "invalid credentials"
             )
 
-    graph = build_rag_agent_graph(Retriever(), graph_store, llm_client=FailingClient())
+    graph = build_rag_agent_graph(Retriever(), llm_client=FailingClient())
     with pytest.raises(ProviderError, match="HTTP 401") as error:
         await graph.ainvoke(
             {

@@ -37,7 +37,6 @@ from services.gateway.client import LiteLLMClient
 from services.gateway.guardrails.input_rails import InputGuardrails
 from services.gateway.guardrails.output_rails import OutputGuardrails
 from services.ingestion.embedder import FastEmbedEmbedder
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.ingestion.manifest import ConsistencyReport, check_consistency
 from services.ingestion.pipeline import IngestionPipeline
 from services.ingestion.vector_store import QdrantChunkStore
@@ -77,7 +76,6 @@ from services.rag_engine.routers._state import (  # noqa: F401 - shared state re
     agent_graph,
     bind_api_module,
     get_active_llm_config,
-    graph_store,
     ingestion_pipeline,
     init_db,
     input_guardrails,
@@ -232,7 +230,6 @@ _index_consistency: ConsistencyReport | None = None
 # Service readiness tracking
 _service_status: dict[str, Any] = {
     "qdrant": {"status": "unknown", "endpoint": "", "reachable": False},
-    "neo4j": {"status": "unknown", "endpoint": "", "reachable": False},
     "litellm": {"status": "unknown", "endpoint": "", "reachable": False},
 }
 
@@ -247,7 +244,7 @@ def _probe_http(url: str, timeout: float = 2.0) -> bool:
 
 
 def _probe_tcp(host: str, port: int, timeout: float = 2.0) -> bool:
-    """Probe a TCP port (used for Bolt/Neo4j and other non-HTTP services)."""
+    """Probe a TCP port (used for non-HTTP services)."""
     try:
         with socket.create_connection((host, int(port)), timeout=timeout):
             return True
@@ -267,22 +264,6 @@ def _check_docker_services(settings=None) -> dict[str, Any]:
         else "http://localhost:6333/collections"
     )
 
-    from urllib.parse import urlparse
-
-    neo4j_uri = (
-        getattr(settings, "neo4j_uri", "bolt://localhost:7687")
-        if settings
-        else "bolt://localhost:7687"
-    )
-    try:
-        parsed = urlparse(str(neo4j_uri))
-        neo4j_host = parsed.hostname or "localhost"
-        neo4j_port = parsed.port or 7687
-    except Exception:  # noqa: BLE001 - fall back to defaults on malformed URI
-        neo4j_host, neo4j_port = "localhost", 7687
-    neo4j_http_url = f"http://{neo4j_host}:7474"
-    neo4j_endpoint = f"bolt://{neo4j_host}:{neo4j_port}"
-
     litellm_url = (
         f"{getattr(settings, 'litellm_base_url', 'http://localhost:4000').rstrip('/')}/health"
         if settings
@@ -290,19 +271,13 @@ def _check_docker_services(settings=None) -> dict[str, Any]:
     )
 
     qdrant_ok = _probe_http(qdrant_url)
-    neo4j_ok = _probe_http(neo4j_http_url) or _probe_tcp(neo4j_host, neo4j_port)
     litellm_ok = _probe_http(litellm_url) or _probe_http(f"{litellm_url}/readiness")
 
-    statuses: dict[str, Any] = {
+    return {
         "qdrant": {
             "status": "reachable" if qdrant_ok else "degraded",
             "endpoint": qdrant_url,
             "reachable": qdrant_ok,
-        },
-        "neo4j": {
-            "status": "reachable" if neo4j_ok else "degraded",
-            "endpoint": neo4j_endpoint,
-            "reachable": neo4j_ok,
         },
         "litellm": {
             "status": "reachable" if litellm_ok else "degraded",
@@ -310,7 +285,6 @@ def _check_docker_services(settings=None) -> dict[str, Any]:
             "reachable": litellm_ok,
         },
     }
-    return statuses
 
 
 def _log_service_banner(statuses: dict[str, Any]) -> None:
@@ -343,7 +317,6 @@ def create_app(settings=None, overrides=None) -> FastAPI:
         else:
             required_services = {
                 "vector_store",
-                "graph_store",
                 "ingestion_pipeline",
                 "tracer",
                 "retriever",
@@ -425,7 +398,6 @@ async def bind_app_services(request: Request, call_next):
             name: getattr(request.app.state, name)
             for name in (
                 "vector_store",
-                "graph_store",
                 "ingestion_pipeline",
                 "tracer",
                 "retriever",
@@ -459,19 +431,15 @@ def _build_services(settings) -> dict[str, Any]:
         else QdrantClient(host=settings.qdrant_host, port=settings.qdrant_port, timeout=5)
     )
     vector = QdrantChunkStore(client, settings.qdrant_collection, settings.qdrant_vector_dim)
-    graph = KnowledgeGraphStore(in_memory=not settings.graph_enabled)
     pipeline = IngestionPipeline(
         vector_store=vector,
-        graph_store=graph,
         max_upload_bytes=settings.max_upload_mb * 1024 * 1024,
-        graph_extraction_enabled=settings.graph_enabled or settings.graph_context_enabled,
     )
     trace = LangfuseTracer()
     retrieval = HybridRetriever(embedder=None, vector_store=vector, tracer=trace)
     llm = LiteLLMClient(allow_private_provider_urls=settings.allow_private_provider_urls)
     return {
         "vector_store": vector,
-        "graph_store": graph,
         "ingestion_pipeline": pipeline,
         "tracer": trace,
         "retriever": retrieval,
@@ -480,12 +448,9 @@ def _build_services(settings) -> dict[str, Any]:
         "output_guardrails": OutputGuardrails(),
         "agent_graph": build_rag_agent_graph(
             retriever=retrieval,
-            graph_store=graph,
             llm_client=llm,
             llm_config_getter=_resolve_active_llm_config_with_secrets,
             min_dense_score=settings.min_dense_score,
-            graph_enabled=settings.graph_enabled,
-            graph_context_enabled=settings.graph_context_enabled,
             debug_log_prompts=settings.debug_log_prompts,
             verify_mode=settings.verify_mode,
             tracer=trace,

@@ -8,14 +8,13 @@ all agree.
 import hashlib
 import logging
 import uuid
-from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from packages.core.errors import IngestionError
 from packages.core.guardrails import has_possible_prompt_injection
-from packages.core.models import Chunk, Document, DocumentFormat, Entity, Relationship
+from packages.core.models import Chunk, Document, DocumentFormat
 from services.ingestion.chunker import (
     CHUNKER_VERSION,
     NORMALIZER_VERSION,
@@ -24,10 +23,9 @@ from services.ingestion.chunker import (
     embedded_text,
 )
 from services.ingestion.embedder import Embedder
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.ingestion.manifest import IndexManifest, write_manifest
 from services.ingestion.parsers import parse_file, parse_text
-from services.ingestion.storage import DocumentStorageManager, atomic_write_bytes
+from services.ingestion.storage import DocumentStorageManager
 from services.ingestion.vector_store import QdrantChunkStore
 
 logger = logging.getLogger("meridian.ingestion.pipeline")
@@ -48,8 +46,6 @@ class IngestResult:
     warnings: list[str] = field(default_factory=list)
     duplicate_of: str | None = None
     error: str | None = None
-    entities_extracted: int = 0
-    relationships_extracted: int = 0
     created_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -63,32 +59,24 @@ class IngestResult:
             "warnings": self.warnings,
             "duplicate_of": self.duplicate_of,
             "error": self.error,
-            "entities_extracted": self.entities_extracted,
-            "relationships_extracted": self.relationships_extracted,
             "created_at": self.created_at,
         }
 
 
 class IngestionPipeline:
-    """Coordinates parsing, token-aware chunking, storage, Qdrant indexing, and graph extraction."""
+    """Coordinates parsing, token-aware chunking, storage, and Qdrant indexing."""
 
     def __init__(
         self,
         vector_store: QdrantChunkStore,
-        graph_store: KnowledgeGraphStore | None = None,
         storage_manager: DocumentStorageManager | None = None,
         in_memory: bool = True,
         storage_root: Path | str | None = None,
         embedder: Embedder | None = None,
         max_upload_bytes: int = 25 * 1024 * 1024,
-        graph_extraction_enabled: bool = True,
     ):
         self.vector_store = vector_store
         self.embedder = embedder
-        self.graph_store = graph_store or KnowledgeGraphStore(in_memory=in_memory)
-        # Callers that know the graph gates pass graph_enabled or
-        # graph_context_enabled; the default keeps direct construction unchanged.
-        self.graph_extraction_enabled = graph_extraction_enabled
         self.storage = storage_manager or DocumentStorageManager(storage_root=storage_root)
         self.chunker = TokenAwareChunker()
         self.max_upload_bytes = max_upload_bytes
@@ -146,7 +134,6 @@ class IngestionPipeline:
         )
         injection_found = self._flag_possible_injection(chunks)
         try:
-            entities, relations = self._extract_graph(doc_id, parsed.text, tenant_id, chunks)
             self._index_chunks(chunks, tenant_id=tenant_id)
             document = Document(
                 id=doc_id,
@@ -158,8 +145,8 @@ class IngestionPipeline:
             meta_record = self.storage.save_document(
                 doc=document,
                 chunks=chunks,
-                entities=entities,
-                relationships=relations,
+                entities=[],
+                relationships=[],
                 raw_bytes=data,
                 tenant_id=tenant_id,
                 content_hash=digest,
@@ -198,8 +185,6 @@ class IngestionPipeline:
             pages=len(parsed.pages),
             chunks=len(chunks),
             warnings=warnings,
-            entities_extracted=len(entities),
-            relationships_extracted=len(relations),
             created_at=meta_record.get("created_at", ""),
         )
 
@@ -250,7 +235,6 @@ class IngestionPipeline:
         )
         injection_found = self._flag_possible_injection(chunks)
         try:
-            entities, relations = self._extract_graph(doc_id, parsed.text, tenant_id, chunks)
             self._index_chunks(chunks, tenant_id=tenant_id)
             created_at = ""
             if persist:
@@ -265,8 +249,8 @@ class IngestionPipeline:
                 meta_record = self.storage.save_document(
                     doc=document,
                     chunks=chunks,
-                    entities=entities,
-                    relationships=relations,
+                    entities=[],
+                    relationships=[],
                     tenant_id=tenant_id,
                     content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 )
@@ -297,8 +281,6 @@ class IngestionPipeline:
                     else []
                 ),
             ],
-            entities_extracted=len(entities),
-            relationships_extracted=len(relations),
             created_at=created_at,
         )
 
@@ -315,20 +297,6 @@ class IngestionPipeline:
                 chunk.metadata["flags"] = flags
                 found = True
         return found
-
-    def _extract_graph(
-        self, doc_id: str, text: str, tenant_id: str, chunks: list[Chunk]
-    ) -> tuple[list[Entity], list[Relationship]]:
-        """Extract graph data only when a graph gate is on.
-
-        With both graph gates off nothing reads or persists the result, so the
-        extraction cost is skipped; empty lists keep the ingest result shape.
-        """
-        if not self.graph_extraction_enabled:
-            return [], []
-        return self.graph_store.extract_and_store(
-            doc_id, text, tenant_id=tenant_id, chunks=chunks
-        )
 
     def _index_chunks(self, chunks: list[Chunk], tenant_id: str = "default") -> int:
         if self.embedder is None:
@@ -355,11 +323,6 @@ class IngestionPipeline:
             self.storage.remove_document_files(doc_id)
         except Exception as error:  # noqa: BLE001 - preserve the original ingestion failure
             logger.error("Rollback could not remove disk files for %s: %s", doc_id, error)
-        if hasattr(self.graph_store, "delete_by_document"):
-            try:
-                self.graph_store.delete_by_document(doc_id, tenant_id=tenant_id)
-            except Exception as error:  # noqa: BLE001 - preserve the original ingestion failure
-                logger.error("Rollback could not remove graph data for %s: %s", doc_id, error)
 
     def _publish_manifest(self, chunk_count: int | None = None) -> None:
         """Record index provenance after every successful mutation of disk chunks.
@@ -396,37 +359,12 @@ class IngestionPipeline:
             self.vector_store.clear(tenant_id=None)
         except Exception:  # noqa: BLE001 - collection may not exist yet
             logger.debug("Vector store clear skipped during hydration.")
-        # Always clear graph state to avoid stale data on empty stores.
-        try:
-            self.graph_store.clear_all_graph()
-        except Exception:  # noqa: BLE001
-            logger.debug("Graph clear skipped during hydration.")
         if all_chunks:
             self._index_chunks(all_chunks)
-            # Hydrate the in-memory knowledge graph from persisted documents.
-            if self.graph_extraction_enabled:
-                try:
-                    self.graph_store.clear_all_graph()
-                    for doc in self.storage.list_documents():
-                        doc_id = doc.get("id")
-                        if not doc_id:
-                            continue
-                        full = self.storage.get_document(doc_id)
-                        if not full:
-                            continue
-                        tenant_id = str(full.get("tenant_id", "default"))
-                        text = full.get("text", "")
-                        chunks = self.storage.get_document_chunks(doc_id)
-                        self.graph_store.extract_and_store(
-                            doc_id, text, tenant_id=tenant_id, chunks=chunks
-                        )
-                except Exception as error:  # noqa: BLE001
-                    logger.warning("Graph hydration failed: %s", error)
-            total_chunks = len(all_chunks)
             logger.info(
                 "Hydrated %d documents (%d chunks) from dedicated storage.",
                 len(self.storage.list_documents()),
-                total_chunks,
+                len(all_chunks),
             )
             return len(self.storage.list_documents())
         logger.info(
@@ -445,7 +383,7 @@ class IngestionPipeline:
         return self.storage.get_document(doc_id, tenant_id=tenant_id)
 
     def delete_document(self, doc_id: str, tenant_id: str | None = None) -> bool:
-        """Permanently removes a document from disk, Qdrant, and the graph."""
+        """Permanently removes a document from disk and Qdrant."""
         return self._delete_document(doc_id, publish_manifest=True, tenant_id=tenant_id)
 
     def _delete_document(
@@ -471,22 +409,6 @@ class IngestionPipeline:
         ):
             if path is not None and path.exists():
                 disk_snapshot.append((path, path.read_bytes()))
-        graph_snapshot = {
-            name: deepcopy(getattr(self.graph_store, name))
-            for name in (
-                "entities",
-                "relationships",
-                "_doc_entities",
-                "_doc_relationships",
-                "_entity_names_lower",
-                "_tenant_entities",
-                "_tenant_relationships",
-                "_tenant_doc_entities",
-                "_tenant_doc_relationships",
-                "_tenant_doc_chunks",
-            )
-            if hasattr(self.graph_store, name)
-        }
         try:
             if publish_manifest:
                 remaining_count = len(self.storage.load_all_chunks()) - len(doc.get("chunks", []))
@@ -495,18 +417,14 @@ class IngestionPipeline:
             self.vector_store.delete_document(doc_id, tenant_id=tenant_id)
             if not self.storage.delete_document(doc_id, tenant_id=tenant_id):
                 raise OSError(f"Disk records for {doc_id} disappeared during deletion")
-            if hasattr(self.graph_store, "delete_by_document"):
-                self.graph_store.delete_by_document(
-                    doc_id, tenant_id=tenant_id or str(doc.get("tenant_id", "default"))
-                )
         except Exception as error:
             for path, contents in disk_snapshot:
                 try:
+                    from services.ingestion.storage import atomic_write_bytes
+
                     atomic_write_bytes(path, contents)
                 except Exception as restore_error:  # noqa: BLE001 - preserve the delete error
                     logger.error("Could not restore disk file %s: %s", path, restore_error)
-            for name, value in graph_snapshot.items():
-                setattr(self.graph_store, name, value)
             if chunks:
                 try:
                     self._index_chunks(chunks, tenant_id=tenant_id)
@@ -543,11 +461,6 @@ class IngestionPipeline:
             self.vector_store.clear(tenant_id=tenant_id)
         except Exception:
             logger.exception("Vector store clear failed during clear_all")
-        if hasattr(self.graph_store, "clear_all_graph"):
-            self.graph_store.clear_all_graph(tenant_id=tenant_id)
-        elif tenant_id is None:
-            self.graph_store.entities.clear()
-            self.graph_store.relationships.clear()
         self._publish_manifest()
         return count
 

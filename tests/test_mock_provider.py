@@ -47,7 +47,6 @@ def _ingest() -> None:
 def _install_graph(**overrides):
     options = {
         "retriever": app_module.retriever,
-        "graph_store": app_module.graph_store,
         "llm_client": LiteLLMClient(),
         "llm_config_getter": lambda: {
             "provider": "mock",

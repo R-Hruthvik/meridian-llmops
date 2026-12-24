@@ -443,28 +443,6 @@ describe('VaultView catalog', () => {
     expect(harness.calls[0]?.path).toBe('/v1/documents');
   });
 
-  it('shows "graph off" instead of "0 entities" when the graph is disabled', async () => {
-    harness.handle((path, init) => {
-      const method = init?.method ?? 'GET';
-      if (path === '/health/ready') return { ready: true, graph: 'disabled' };
-      if (path === '/v1/documents' && method === 'GET') {
-        return {
-          documents: DOCS.map((doc) => ({ ...doc, entities_count: 0 })),
-        };
-      }
-      return {};
-    });
-
-    mount(<VaultView />);
-    await flush();
-
-    const text = document.body.textContent ?? '';
-    expect(text).toContain('Master Services Agreement');
-    expect(text).toContain('graph off');
-    expect(text).not.toContain('0 entities');
-    // Tenant/size/chars metadata from the documents payload still renders.
-    expect(text).toContain('12 chunks');
-  });
 
   it('filters by free text and by format chip', async () => {
     mount(<VaultView />);

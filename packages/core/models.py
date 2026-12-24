@@ -87,7 +87,7 @@ class SearchResult(BaseModel):
     document_id: str
     text: str
     score: float
-    retrieval_method: str = Field("dense", description="dense, sparse_bm25, hybrid, or graph")
+    retrieval_method: str = Field("dense", description="dense, sparse_bm25, or hybrid")
     metadata: dict[str, Any] = Field(default_factory=dict)
     rank: int | None = None
     filename: str = ""
@@ -359,23 +359,6 @@ class VectorIndexStatus(BaseModel):
     )
     detail: str = Field("", description="How these numbers were obtained")
 
-
-class GraphIndexStatus(BaseModel):
-    """Knowledge graph state (Neo4j, or the in-memory fallback graph)."""
-
-    node_count: int | None = Field(
-        None, description="Node count read live; null when Neo4j is unreachable"
-    )
-    relationship_count: int | None = Field(
-        None, description="Relationship count read live; null when Neo4j is unreachable"
-    )
-    entity_index_size: int | None = Field(
-        None, description="Entities held by the live entity lookup index"
-    )
-    is_fallback: bool = Field(False, description="True when no live Neo4j driver is in use")
-    detail: str = Field("", description="How these numbers were obtained")
-
-
 class LexicalIndexStatus(BaseModel):
     """BM25 sparse index state, read from the live retriever."""
 
@@ -412,7 +395,6 @@ class IndexStatusResponse(BaseModel):
     """Live Index & Storage inspection across every backing subsystem."""
 
     vector: VectorIndexStatus = Field(..., description="Qdrant dense vector index")
-    graph: GraphIndexStatus = Field(..., description="Neo4j knowledge graph")
     lexical: LexicalIndexStatus = Field(..., description="BM25 sparse index")
     relational: RelationalIndexStatus = Field(
         ..., description="SQLite/SQLAlchemy relational storage"

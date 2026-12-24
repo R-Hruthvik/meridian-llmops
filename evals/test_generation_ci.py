@@ -9,7 +9,6 @@ import pytest
 
 from evals.eval_generation import _generate_cases, evaluate_with_deepeval, load_dataset
 from packages.core.models import Chunk, QueryResponse
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.retrieval.hybrid import RankedChunk, RetrievalResult
 from tests.fakes import FakeLLM
@@ -89,7 +88,6 @@ async def test_fake_llm_generation_returns_schema_valid_cited_answer():
     fake_llm = FakeLLM(content="FastAPI serves the interactive API documentation at /docs. [1]")
     graph = build_rag_agent_graph(
         retriever=_FixedRetriever(_chunk()),
-        graph_store=KnowledgeGraphStore(in_memory=True),
         llm_client=fake_llm,
         min_dense_score=0.2,
         verify_mode="citations",
@@ -117,7 +115,6 @@ async def test_unanswerable_golden_case_returns_insufficient_context_without_llm
     fake_llm = FakeLLM()
     graph = build_rag_agent_graph(
         retriever=_FixedRetriever(None),
-        graph_store=KnowledgeGraphStore(in_memory=True),
         llm_client=fake_llm,
         verify_mode="citations",
     )

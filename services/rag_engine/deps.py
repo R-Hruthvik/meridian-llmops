@@ -18,7 +18,6 @@ def get_services(request: Request) -> dict[str, Any]:
         name: getattr(request.app.state, name)
         for name in (
             "vector_store",
-            "graph_store",
             "ingestion_pipeline",
             "tracer",
             "retriever",

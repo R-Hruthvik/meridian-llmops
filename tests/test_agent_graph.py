@@ -4,16 +4,13 @@ import pytest
 
 from packages.core.errors import ProviderError
 from packages.core.models import Chunk
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.graph import (
     RETRY_TOP_K_CAP,
-    _format_graph_facts,
     _retry_top_k,
     build_rag_agent_graph,
 )
 from services.rag_engine.agent.reformulator import deterministic_reformulate
 from services.rag_engine.retrieval.hybrid import HybridRetriever, RankedChunk, RetrievalResult
-from services.rag_engine.verification import VerificationResult
 from tests.fakes import FakeEmbedder, FakeLLM, make_vector_store
 
 
@@ -39,15 +36,13 @@ def populated_retriever_and_graph():
     vstore = make_vector_store(embedder)
     vstore.upsert_chunks(chunks, embedder.embed_passages([c.text for c in chunks]))
 
-    gstore = KnowledgeGraphStore(in_memory=True)
-    gstore.extract_and_store("d1", "LiteLLM connects to Qdrant. Neo4j stores relationships.")
 
     from services.rag_engine.retrieval.bm25 import BM25Index
 
     retriever = HybridRetriever(
         embedder=embedder, vector_store=vstore, bm25_index=BM25Index(chunks)
     )
-    return retriever, gstore
+    return retriever
 
 
 @pytest.mark.asyncio
@@ -79,7 +74,6 @@ async def test_unsupported_chunks_skip_generation_even_with_a_raw_bm25_hit():
     client = CountingLLM()
     graph = build_rag_agent_graph(
         retriever=Retriever(),
-        graph_store=KnowledgeGraphStore(in_memory=True),
         llm_client=client,
     )
     state = {
@@ -117,7 +111,7 @@ async def test_prompt_budget_dropping_all_sources_skips_generation():
 
     client = FakeLLM()
     graph = build_rag_agent_graph(
-        Retriever(), KnowledgeGraphStore(in_memory=True), llm_client=client
+        Retriever(), llm_client=client
     )
     state = {
         "query": "What is Qdrant?",
@@ -157,7 +151,7 @@ async def test_prompt_sufficiency_is_rechecked_after_budget_selection():
 
     client = FakeLLM()
     graph = build_rag_agent_graph(
-        Retriever(), KnowledgeGraphStore(in_memory=True), llm_client=client
+        Retriever(), llm_client=client
     )
     state = {
         "query": "What does Qdrant store?",
@@ -196,7 +190,6 @@ async def test_generation_failures_are_typed_provider_errors(failure):
 
     graph = build_rag_agent_graph(
         Retriever(),
-        KnowledgeGraphStore(in_memory=True),
         llm_client=FailingClient(),
         llm_config_getter=lambda: {"provider": "custom", "model": "test"},
     )
@@ -235,7 +228,6 @@ async def test_empty_completion_returns_insufficient_context():
 
     graph = build_rag_agent_graph(
         Retriever(),
-        KnowledgeGraphStore(in_memory=True),
         llm_client=FailingClient(),
         llm_config_getter=lambda: {"provider": "custom", "model": "test"},
     )
@@ -274,7 +266,6 @@ async def test_debug_prompt_logging_is_correlated_and_redacts_key_in_json_proper
 
     graph = build_rag_agent_graph(
         Retriever(),
-        KnowledgeGraphStore(in_memory=True),
         llm_client=Client(),
         llm_config_getter=lambda: {
             "provider": "custom",
@@ -319,7 +310,6 @@ async def test_debug_prompt_logging_is_off_by_default(caplog):
 
     graph = build_rag_agent_graph(
         Retriever(),
-        KnowledgeGraphStore(in_memory=True),
         llm_client=FakeLLM(),
         llm_config_getter=lambda: {"provider": "custom", "model": "test", "api_key": "test-key"},
     )
@@ -365,7 +355,7 @@ async def test_max_cycles_limits_total_retrieval_attempts():
 
     retriever = Retriever()
     client = UngroundedLLM()
-    graph = build_rag_agent_graph(retriever, KnowledgeGraphStore(in_memory=True), llm_client=client)
+    graph = build_rag_agent_graph(retriever, llm_client=client)
     state = {
         "query": "What does Qdrant store?",
         "current_search_query": "What does Qdrant store?",
@@ -387,10 +377,9 @@ async def test_max_cycles_limits_total_retrieval_attempts():
 
 @pytest.mark.asyncio
 async def test_agent_graph_successful_flow(populated_retriever_and_graph):
-    retriever, gstore = populated_retriever_and_graph
+    retriever = populated_retriever_and_graph
     graph = build_rag_agent_graph(
         retriever=retriever,
-        graph_store=gstore,
         llm_client=FakeLLM(
             content="Meridian uses LiteLLM proxy for gateway routing and rate limiting. [1]"
         ),
@@ -422,9 +411,9 @@ async def test_agent_graph_successful_flow(populated_retriever_and_graph):
 async def test_agent_graph_self_healing_safe_refusal_when_unanswerable(
     populated_retriever_and_graph,
 ):
-    retriever, gstore = populated_retriever_and_graph
+    retriever = populated_retriever_and_graph
     client = FakeLLM()
-    graph = build_rag_agent_graph(retriever=retriever, graph_store=gstore, llm_client=client)
+    graph = build_rag_agent_graph(retriever=retriever, llm_client=client)
 
     # Query asking for something completely absent from knowledge base
     initial_state = {
@@ -453,75 +442,6 @@ async def test_agent_graph_self_healing_safe_refusal_when_unanswerable(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("graph_enabled", "context_enabled"), [(False, True), (True, False), (True, True)]
-)
-async def test_graph_context_is_opt_in_and_carries_retrieved_chunk_ids(
-    graph_enabled, context_enabled
-):
-    chunk = Chunk(id="c-graph", document_id="d-graph", text="Qdrant connects to Neo4j.")
-
-    class Retriever:
-        def retrieve(self, query, top_k=5, tenant_id="default", debug=False):
-            return RetrievalResult(
-                query, top_k, [RankedChunk(chunk, 1, {"dense": 0.9, "bm25": 0.0, "final": 0.01})]
-            )
-
-    graph_store = KnowledgeGraphStore(in_memory=True)
-    graph_store.extract_and_store("d-graph", chunk.text, chunks=[chunk])
-    client = FakeLLM(content="Qdrant connects to Neo4j. [1]")
-
-    async def verify(**kwargs):
-        return VerificationResult(status="citations_ok", scope="format_and_numeric_consistency")
-
-    graph = build_rag_agent_graph(
-        Retriever(),
-        graph_store,
-        llm_client=client,
-        graph_enabled=graph_enabled,
-        graph_context_enabled=context_enabled,
-        min_dense_score=0.2,
-        verify_fn=verify,
-    )
-    await graph.ainvoke(
-        {
-            "query": "How does Qdrant connect?",
-            "current_search_query": "How does Qdrant connect?",
-            "retrieved_chunks": [],
-            "entities": [],
-            "draft_answer": "",
-            "cycle_count": 0,
-            "max_cycles": 1,
-            "is_refusal": False,
-            "tenant_id": "default",
-        }
-    )
-
-    user_prompt = client.calls[0]["messages"][1]["content"]
-    expected = graph_enabled and context_enabled
-    assert ("Graph facts:" in user_prompt) is expected
-    if expected:
-        assert "c-graph" in user_prompt
-
-
-def test_graph_fact_prompt_is_limited_to_five_grounded_edges():
-    graph_context = [
-        {
-            "source_entity": f"Source {index}",
-            "relation_type": "RELATES_TO",
-            "target_entity": f"Target {index}",
-            "chunk_ids": ["c-1"],
-        }
-        for index in range(8)
-    ]
-
-    prompt_section = _format_graph_facts(graph_context, [{"chunk_id": "c-1"}])
-
-    assert prompt_section.startswith("\n\nGraph facts:")
-    assert prompt_section.count("\n- ") == 5
-    assert "Source 4" in prompt_section
-    assert "Source 5" not in prompt_section
-    assert "source chunk IDs: c-1" in prompt_section
 
 
 def test_retry_top_k_doubles_but_never_exceeds_cap():
@@ -559,7 +479,7 @@ async def test_three_cycle_run_caps_top_k_and_dedupes_chunk_ids():
 
     retriever = WideRetriever()
     graph = build_rag_agent_graph(
-        retriever, KnowledgeGraphStore(in_memory=True), llm_client=FakeLLM(content="unused")
+        retriever, llm_client=FakeLLM(content="unused")
     )
     result = await graph.ainvoke(
         {
@@ -637,7 +557,6 @@ async def test_failed_reformulation_falls_back_deterministically_once():
     client = FakeLLM(content="Qdrant stores vectors [1].")
     graph = build_rag_agent_graph(
         retriever,
-        KnowledgeGraphStore(in_memory=True),
         llm_client=client,
         reformulate_fn=failing_reformulate,
     )

@@ -8,12 +8,10 @@ from fastapi.testclient import TestClient
 from packages.core.models import Chunk
 from packages.core.settings import get_settings
 from services.gateway import auth
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.ingestion.pipeline import IngestionPipeline
 from services.rag_engine import app as app_module
-from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.retrieval.bm25 import BM25Index
-from services.rag_engine.retrieval.hybrid import HybridRetriever, RetrievalResult
+from services.rag_engine.retrieval.hybrid import HybridRetriever
 from tests.fakes import FakeEmbedder, make_vector_store
 
 
@@ -119,55 +117,6 @@ def test_bm25_filters_tenant_corpus_before_top_k():
 
     assert [hit.chunk_id for hit in result] == ["a-hit"]
 
-
-def test_graph_evidence_and_delete_are_scoped_to_tenant():
-    graph = KnowledgeGraphStore(in_memory=True)
-    graph.extract_and_store("doc-a", "Qdrant stores vector passage.", tenant_id="tenant-a")
-    graph.extract_and_store(
-        "doc-b", "Qdrant connects to Neo4j secret evidence.", tenant_id="tenant-b"
-    )
-
-    a_entities = graph.get_entities(tenant_id="tenant-a")
-    a_neighbors = graph.query_neighborhood("Qdrant", tenant_id="tenant-a")
-    graph.delete_by_document("doc-b", tenant_id="tenant-b")
-
-    assert {entity.name for entity in a_entities} == {"Qdrant"}
-    assert all("Neo4j" not in (edge.source_entity, edge.target_entity) for edge in a_neighbors)
-    assert graph.get_entities(tenant_id="tenant-b") == []
-    assert graph.get_entities(tenant_id="tenant-a")
-
-
-@pytest.mark.asyncio
-async def test_query_graph_evidence_uses_authenticated_tenant():
-    graph_store = KnowledgeGraphStore(in_memory=True)
-    graph_store.extract_and_store("doc-a", "Qdrant stores vector data.", tenant_id="tenant-a")
-    graph_store.extract_and_store(
-        "doc-b", "Neo4j stores private graph evidence.", tenant_id="tenant-b"
-    )
-
-    class EmptyRetriever:
-        def retrieve(self, query, top_k=5, tenant_id="default", debug=False):
-            return RetrievalResult(query, top_k, [], timings_ms={"total": 1.0})
-
-    agent = build_rag_agent_graph(
-        retriever=EmptyRetriever(), graph_store=graph_store, graph_enabled=True
-    )
-    state = {
-        "query": "What does Neo4j store?",
-        "current_search_query": "What does Neo4j store?",
-        "retrieved_chunks": [],
-        "entities": [],
-        "draft_answer": "",
-        "cycle_count": 0,
-        "max_cycles": 1,
-        "is_refusal": False,
-        "tenant_id": "tenant-a",
-        "timings_ms": {},
-    }
-
-    result = await agent.ainvoke(state, config={"configurable": {"top_k": 1}})
-
-    assert "Neo4j" not in {entity.name for entity in result["entities"]}
 
 
 def test_index_diagnostics_are_reserved_for_platform_admin(tenant_client):

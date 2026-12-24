@@ -2,7 +2,6 @@
 
 from packages.core.models import Document, DocumentFormat
 from services.ingestion.chunker import TokenAwareChunker
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.ingestion.parsers import parse_document
 from services.ingestion.pipeline import IngestionPipeline
 from tests.fakes import FakeEmbedder, make_vector_store
@@ -82,15 +81,6 @@ def test_vector_store_in_memory_or_qdrant():
     assert "semantic retrieval" in results[0].chunk.text
 
 
-def test_knowledge_graph_extraction_and_storage():
-    gstore = KnowledgeGraphStore(in_memory=True)
-    text = "FastAPI service routes requests to LiteLLM Gateway. LiteLLM Gateway connects to OpenAI."
-    entities, relationships = gstore.extract_and_store(doc_id="doc-test-1", text=text)
-
-    entity_names = [e.name for e in entities]
-    assert "FastAPI" in entity_names or "Fastapi" in entity_names or len(entities) >= 2
-    assert len(relationships) >= 1
-
 
 def test_full_ingestion_pipeline(tmp_path):
     embedder = FakeEmbedder()
@@ -112,7 +102,6 @@ The Critic Agent checks whether answers are grounded in Qdrant and Neo4j.
     )
     assert result.document_id is not None
     assert result.chunks >= 1
-    assert result.entities_extracted >= 1
 
 
 def test_ingestion_flags_possible_prompt_injection_and_warns(tmp_path):

@@ -3,7 +3,6 @@
 import pytest
 
 from packages.core.models import Chunk
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.generation.prompt import SYSTEM_PROMPT
 from services.rag_engine.retrieval.hybrid import RankedChunk, RetrievalResult
@@ -40,7 +39,7 @@ def _graph(chunks_with_scores, client):
             )
 
     return build_rag_agent_graph(
-        Retriever(), KnowledgeGraphStore(in_memory=True), llm_client=client
+        Retriever(), llm_client=client
     )
 
 
@@ -113,7 +112,7 @@ async def test_weak_first_pass_retries_until_max_cycles():
             return RetrievalResult(query, top_k, ranked, timings_ms={"total": 1.0})
 
     graph = build_rag_agent_graph(
-        FlakyRetriever(), KnowledgeGraphStore(in_memory=True), llm_client=client
+        FlakyRetriever(), llm_client=client
     )
 
     result = await graph.ainvoke(
