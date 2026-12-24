@@ -74,51 +74,40 @@ def test_index_status_requires_api_key(client):
     assert client.get("/v1/index/status").status_code == 401
 
 
-def test_relational_presentation_omits_tables_no_active_path_writes():
-    """Dead relational tables must not be presented as an empty live database."""
-    from packages.core.models import RelationalIndexStatus, TableRowCount
-    from services.rag_engine.routers.ops import (
-        _LEGACY_RELATIONAL_TABLES,
-        _without_legacy_relational_tables,
-    )
-
-    relational = RelationalIndexStatus(
-        dialect="sqlite",
-        tables=[
-            *[TableRowCount(name=name, row_count=0) for name in sorted(_LEGACY_RELATIONAL_TABLES)],
-            TableRowCount(name="future_table", row_count=2),
-        ],
-        total_rows=2,
-        is_fallback=False,
-        detail="Read live from sqlite.",
-    )
-
-    presented = _without_legacy_relational_tables(relational)
-
-    assert [table.name for table in presented.tables] == ["future_table"]
-    assert presented.total_rows == 2
-    assert "not populated on the active ingest/query path" in presented.detail
+DEAD_RELATIONAL_TABLES = {"answers", "claims", "citations"}
+ACTIVE_RELATIONAL_TABLES = {"documents", "chunks", "extracted_fields", "review_items"}
 
 
-def test_relational_presentation_keeps_unreachable_detail(client):
-    """An unreachable store still reports unreachable, not legacy omission."""
-    from packages.core.models import RelationalIndexStatus
-    from services.rag_engine.routers.ops import _without_legacy_relational_tables
-
-    relational = RelationalIndexStatus(
-        dialect=None, tables=[], total_rows=0, is_fallback=True, detail="unreachable"
-    )
-
-    assert _without_legacy_relational_tables(relational) is relational
-
-
-def test_index_status_endpoint_omits_dead_relational_tables(client):
-    from services.rag_engine.routers.ops import _LEGACY_RELATIONAL_TABLES
-
+def test_index_status_reports_only_active_relational_tables(client):
+    """Dead answer/claim/citation tables were pruned from schema; active review tables remain."""
     body = client.get("/v1/index/status", headers=HEADERS).json()
 
     presented = {table["name"] for table in body["relational"]["tables"]}
-    assert presented.isdisjoint(_LEGACY_RELATIONAL_TABLES)
+    assert presented.isdisjoint(DEAD_RELATIONAL_TABLES)
+    assert presented == ACTIVE_RELATIONAL_TABLES
+
+
+@pytest.mark.asyncio
+async def test_fresh_boot_creates_no_dead_tables(tmp_path):
+    """Fresh init_db creates only active review/query tables."""
+    from packages.core.db import init_db
+
+    db_path = tmp_path / "fresh.db"
+    await init_db(f"sqlite+aiosqlite:///{db_path}")
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    async with engine.begin() as conn:
+        names = set(
+            await conn.run_sync(
+                lambda sync_conn: __import__(
+                    "sqlalchemy", fromlist=["inspect"]
+                ).inspect(sync_conn).get_table_names()
+            )
+        )
+    await engine.dispose()
+
+    assert DEAD_RELATIONAL_TABLES.isdisjoint(names)
+    assert ACTIVE_RELATIONAL_TABLES.issubset(names)
 
 
 @pytest.mark.asyncio

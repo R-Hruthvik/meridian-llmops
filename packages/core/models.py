@@ -434,10 +434,7 @@ class IndexStatusResponse(BaseModel):
 from packages.core.db_models import (  # noqa: F401
     Base,
     ExtractedField,
-    ORMAnswer,
     ORMChunk,
-    ORMCitation,
-    ORMClaim,
     ORMDocument,
     ReviewItem,
 )
