@@ -84,7 +84,10 @@ def reindex(
             raise ValueError("Cannot resume: invalid checkpoint offset")
         # A total count can hide replaced points. Verify every committed ID.
         for start in range(0, offset, 64):
-            expected_ids = {point_id(chunk.id) for chunk in chunks[start : min(start + 64, offset)]}
+            expected_ids = {
+                point_id(chunk.id, str(chunk.metadata.get("tenant_id", "default")))
+                for chunk in chunks[start : min(start + 64, offset)]
+            }
             records = client.retrieve(
                 settings.qdrant_collection,
                 ids=list(expected_ids),
