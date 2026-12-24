@@ -74,6 +74,7 @@ import SettingsView, {
   normalizeProviders,
   normalizeTestOutcome,
   providerMeta,
+  reachabilityStatus,
 } from '../src/features/settings/SettingsView';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -98,6 +99,19 @@ const SETTINGS_PAYLOAD = {
     deepseek: false,
     ollama: true,
     custom: false,
+  },
+  active_provider_reachable: null,
+  active_provider_status: 'not_checked',
+  active_provider_via_litellm_proxy: false,
+  litellm_proxy_reachable: true,
+  litellm_proxy_status: 'reachable',
+  provider_status: {
+    active_provider: 'openai',
+    active_provider_reachable: null,
+    active_provider_status: 'not_checked',
+    active_provider_via_litellm_proxy: false,
+    litellm_proxy_reachable: true,
+    litellm_proxy_status: 'reachable',
   },
 };
 
@@ -334,9 +348,41 @@ describe('settings normalizers', () => {
       custom_base_url: null,
     });
     expect(settings?.providers_configured.openai).toBe(true);
+    expect(settings?.active_provider_reachable).toBeNull();
+    expect(settings?.active_provider_status).toBe('not_checked');
+    expect(settings?.litellm_proxy_reachable).toBe(true);
+    expect(settings?.litellm_proxy_status).toBe('reachable');
     expect(settings?.providers_configured.groq).toBe(false);
     expect(normalizeLLMSettings({ provider: 'groq' })?.active_provider).toBe('groq');
     expect(normalizeLLMSettings('nope')).toBeNull();
+  });
+
+  it('reads reachability from the nested provider_status when top-level fields are absent', () => {
+    const settings = normalizeLLMSettings({
+      active_provider: 'custom',
+      default_model: 'm',
+      base_url: 'http://custom.example/v1',
+      providers_configured: {},
+      provider_status: {
+        active_provider: 'custom',
+        active_provider_reachable: null,
+        active_provider_status: 'not_checked',
+        active_provider_via_litellm_proxy: false,
+        litellm_proxy_reachable: true,
+        litellm_proxy_status: 'reachable',
+      },
+    });
+    expect(settings?.active_provider_status).toBe('not_checked');
+    expect(settings?.litellm_proxy_reachable).toBe(true);
+    expect(settings?.provider_status?.active_provider).toBe('custom');
+  });
+
+  it('never upgrades an unprobed component to reachable', () => {
+    expect(reachabilityStatus(null, 'not_checked')).toEqual({ tone: 'neutral', label: 'not checked' });
+    expect(reachabilityStatus(undefined, undefined)).toEqual({ tone: 'neutral', label: 'not checked' });
+    expect(reachabilityStatus(true, 'reachable')).toEqual({ tone: 'ok', label: 'reachable' });
+    expect(reachabilityStatus(false, 'unreachable')).toEqual({ tone: 'fail', label: 'unreachable' });
+    expect(reachabilityStatus(true, 'mock')).toEqual({ tone: 'ok', label: 'mock' });
   });
 
   it('includes Mock as an always-configured offline provider card', () => {
@@ -645,6 +691,46 @@ describe('SettingsView', () => {
     expect(document.body.textContent).toContain('server key');
   });
 
+  it('shows provider and LiteLLM proxy status separately, never a blended gateway verdict', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/v1/settings/llm': () => ({
+          ...SETTINGS_PAYLOAD,
+          active_provider: 'custom',
+          active_provider_reachable: null,
+          active_provider_status: 'not_checked',
+          litellm_proxy_reachable: true,
+          litellm_proxy_status: 'reachable',
+        }),
+      }),
+    );
+
+    mount(<SettingsView />);
+    await waitFor(() => document.body.textContent?.includes('Provider · not checked') === true, 'provider status');
+
+    expect(document.body.textContent).toContain('LiteLLM proxy · reachable');
+    expect(document.body.textContent).not.toContain('gateway online');
+  });
+
+  it('degrades to not-checked badges when reachability fields are absent', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/v1/settings/llm': () => ({
+          active_provider: 'openai',
+          default_model: 'gpt-4.1-mini',
+          base_url: 'https://api.openai.com/v1',
+          providers_configured: { openai: true },
+        }),
+      }),
+    );
+
+    mount(<SettingsView />);
+    await waitFor(() => document.body.textContent?.includes('Provider · not checked') === true, 'provider status');
+
+    expect(document.body.textContent).toContain('LiteLLM proxy · not checked');
+    expect(document.body.textContent).not.toContain('gateway online');
+  });
+
   it('shows a retryable banner when the gateway is unreachable', async () => {
     let failing = true;
     harness.handle(
@@ -665,7 +751,7 @@ describe('SettingsView', () => {
 
     failing = false;
     await click(findButton('Retry'));
-    await waitFor(() => document.body.textContent?.includes('gateway online') === true, 'recovered');
+    await waitFor(() => document.body.textContent?.includes('LiteLLM proxy · reachable') === true, 'recovered');
   });
 });
 

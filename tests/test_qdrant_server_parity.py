@@ -16,7 +16,7 @@ import pytest
 from qdrant_client import QdrantClient, models
 
 from packages.core.models import Chunk
-from services.ingestion.vector_store import QdrantChunkStore
+from services.ingestion.vector_store import QdrantChunkStore, legacy_point_id, point_id
 
 QDRANT_URL = os.environ.get("QDRANT_URL")
 pytestmark = pytest.mark.skipif(
@@ -71,7 +71,7 @@ def test_server_collection_has_cosine_vectors_and_payload_indexes(server_store):
         assert schema.data_type == models.PayloadSchemaType.KEYWORD
 
 
-def test_tenant_filter_never_cross_matches_same_chunk_id(server_store):
+def test_tenant_namespaced_points_coexist_for_same_chunk_id(server_store):
     _client, store, _collection = server_store
     shared_a = _chunk("shared-id", document="doc-shared", tenant="tenant-a")
     other_b = _chunk("other-b", document="doc-b", tenant="tenant-b")
@@ -81,21 +81,68 @@ def test_tenant_filter_never_cross_matches_same_chunk_id(server_store):
     assert _ids(store.search(VEC, 10, "tenant-a")) == {"shared-id"}
     assert _ids(store.search(VEC, 10, "tenant-b")) == {"other-b"}
 
-    # Point identity derives from the chunk id alone (vector_store.point_id),
-    # so the same chunk id under tenant-b replaces the point instead of
-    # coexisting. The parity contract is that it never cross-matches tenant-a.
+    # tenant_v2 point ids are tenant-namespaced (vector_store.point_id), so
+    # the same chunk id under tenant-b coexists with tenant-a's point instead
+    # of replacing it, and neither tenant ever cross-matches the other.
     shared_b = _chunk(
         "shared-id", document="doc-shared", tenant="tenant-b", text="Tenant B copy."
     )
     store.upsert_chunks([shared_b], [VEC])
 
-    assert store.search(VEC, 10, "tenant-a") == []
+    hits_a = store.search(VEC, 10, "tenant-a")
+    assert _ids(hits_a) == {"shared-id"}
+    assert next(hit.chunk for hit in hits_a if hit.chunk.id == "shared-id") == shared_a
     hits_b = store.search(VEC, 10, "tenant-b")
     assert _ids(hits_b) == {"shared-id", "other-b"}
     assert next(hit.chunk for hit in hits_b if hit.chunk.id == "shared-id") == shared_b
-    assert store.count() == 2
-    assert store.count(tenant_id="tenant-a") == 0
+    assert store.count() == 3
+    assert store.count(tenant_id="tenant-a") == 1
     assert store.count(tenant_id="tenant-b") == 2
+
+    # Deleting tenant-a's document must not touch tenant-b.
+    assert store.delete_document("doc-shared", "tenant-a") == 1
+    assert store.search(VEC, 10, "tenant-a") == []
+    assert _ids(store.search(VEC, 10, "tenant-b")) == {"shared-id", "other-b"}
+    assert store.count() == 2
+
+
+def test_reingest_purges_legacy_scheme_points(server_store):
+    client, store, collection = server_store
+    legacy_chunks = [
+        _chunk("legacy-0", document="doc-legacy", tenant="tenant-a"),
+        _chunk("legacy-1", document="doc-legacy", tenant="tenant-a"),
+        _chunk("gone-2", document="doc-legacy", tenant="tenant-a"),
+    ]
+    other = _chunk("other-0", document="doc-other", tenant="tenant-b")
+    # Simulate pre-tenant writes: points keyed by the legacy chunk-id-only hash.
+    client.upsert(
+        collection,
+        points=[
+            models.PointStruct(
+                id=legacy_point_id(c.id), vector=VEC, payload=store._payload(c)
+            )
+            for c in [*legacy_chunks, other]
+        ],
+        wait=True,
+    )
+    assert store.count() == 4
+
+    store.upsert_chunks(
+        [_chunk("legacy-0", document="doc-legacy", tenant="tenant-a", text="Rewritten.")],
+        [VEC],
+    )
+
+    # Exact expected set: tenant-a's rewritten point plus tenant-b's untouched
+    # legacy point; zero orphans for the re-ingested document.
+    assert store.count() == 2
+    assert store.count(tenant_id="tenant-a", document_id="doc-legacy") == 1
+    assert {c.id for c in store.get_all_chunks("tenant-a")} == {"legacy-0"}
+    assert _ids(store.search(VEC, 10, "tenant-b")) == {"other-0"}
+    points, _ = client.scroll(collection, with_payload=False, with_vectors=False)
+    assert {str(point.id) for point in points} == {
+        point_id("legacy-0", "tenant-a"),
+        legacy_point_id("other-0"),
+    }
 
 
 def test_whole_document_rewrite_purges_stale_points(server_store):

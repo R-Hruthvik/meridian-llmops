@@ -29,4 +29,6 @@ class RagAgentState(TypedDict, total=False):
     debug: dict[str, Any]
     retry_top_k: int
     base_top_k: int
+    retry_warnings: list[str]
+    llm_reformulation_failed: bool
     session_id: str | None

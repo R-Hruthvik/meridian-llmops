@@ -131,6 +131,17 @@ The backend is explicit via `VECTOR_BACKEND` (`qdrant` or `qdrant_local`, defaul
 
 Server-only behaviour is covered by `tests/test_qdrant_server_parity.py`, which runs against a real server when `QDRANT_URL` is set (dedicated `qdrant-parity` CI job) and skips otherwise.
 
+### Tenant-namespaced point ids: one-time reindex migration
+
+Qdrant point ids now use the `tenant_v2` scheme (`point_id_scheme` in `index_manifest.json`): the id is derived from `tenant_id` and `chunk_id` together, so the same chunk id ingested under two tenants produces two different points. Chunk ids themselves are unchanged (disk chunk JSON, citations, and manifest formats keep the same chunk ids); only the Qdrant point ids change. Disk chunk JSON remains authoritative, and a rebuild re-embeds from it.
+
+Existing points keep their old (pre-tenant) ids until migrated. Search is unaffected meanwhile (tenant filtering uses the payload, not the point id), but a manifest written before this change carries no `point_id_scheme`, reads as `legacy`, and fails the consistency check, so readiness stays blocked until the index is rebuilt or re-ingested. Two migration paths:
+
+- **Per document (self-healing):** re-ingesting a whole document writes its points under the new ids and purges that tenant/document's stale legacy points, so one document migrates at a time.
+- **Full migration:** stop ingestion and API writes, back up `storage/`, then rebuild with the admin `POST /v1/reindex` or `uv run python scripts/reindex.py` (without `--resume`; the non-resume rebuild replaces the collection and writes a manifest recording `tenant_v2`). Do not `--resume` a rebuild that was started before the upgrade.
+
+After the rebuild, verify `/health/ready` and `/v1/index/status`: the Qdrant count must equal the disk chunk count and the manifest must report `point_id_scheme: tenant_v2` before resuming writes.
+
 ### Changing embedding model or vector dimension
 
 The persisted manifest gates readiness: `check_consistency` (`services/ingestion/manifest.py`) fails on model, dimension, chunker, parser, or normalizer mismatch against `index_manifest.json`, and queries are blocked while it fails. `scripts/reindex.py` also refuses to run when the embedder does not match the configured `EMBEDDING_MODEL`/`QDRANT_VECTOR_DIM`.

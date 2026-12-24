@@ -20,8 +20,12 @@ import EvidenceLens, {
 } from '../src/features/ask/EvidenceLens';
 import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
+  answerStatusRefusal,
   buildRetrievePayload,
   DEFAULT_ASK_CONTROLS,
+  documentTitlesFromPayload,
+  GENERIC_SAMPLE_PROMPTS,
+  samplePromptsForTitles,
   formatMs,
   pluralize,
   DEFAULT_RETRIEVAL_OVERRIDES,
@@ -194,6 +198,19 @@ describe('fresh Ask mount', () => {
     expect(composer).not.toBeNull();
     expect(composer?.placeholder).toBe('Ask anything about your corpus…');
     expect(host?.contains(composer)).toBe(true);
+
+    // The primary dock is present on the initial Ask mount, before any
+    // query, with every view reachable.
+    const dock = document.querySelector('nav[aria-label="Primary"]');
+    expect(dock).not.toBeNull();
+    for (const label of ['Ask', 'Vault', 'Ops', 'Settings']) {
+      expect(dock?.querySelector(`button[aria-label="${label}"]`)).not.toBeNull();
+    }
+
+    // Tenant badge is a read-only span, never a button/dropdown trigger.
+    const tenantBadge = document.querySelector('[aria-label^="Active tenant"]');
+    expect(tenantBadge?.tagName).toBe('SPAN');
+    expect(document.querySelector('button[title^="Tenant scope"]')).toBeNull();
   });
 });
 
@@ -208,6 +225,47 @@ describe('formatting helpers', () => {
     expect(pluralize(1, 'cycle')).toBe('1 cycle');
     expect(pluralize(2, 'cycle')).toBe('2 cycles');
     expect(pluralize(1, 'collection')).toBe('1 collection');
+  });
+
+  it('derives welcome prompts from document titles, else generic corpus prompts', () => {
+    expect(documentTitlesFromPayload([{ title: 'Alpha' }, { name: 'Beta' }, { title: ' alpha ' }])).toEqual([
+      'Alpha',
+      'Beta',
+    ]);
+    expect(documentTitlesFromPayload({ documents: [{ filename: 'Gamma.pdf' }] })).toEqual(['Gamma.pdf']);
+    expect(documentTitlesFromPayload(null)).toEqual([]);
+
+    const fromDocs = samplePromptsForTitles(['Alpha Report', 'Beta Guide']);
+    expect(fromDocs).toHaveLength(3);
+    expect(fromDocs[0]?.prompt).toContain('Alpha Report');
+    expect(fromDocs[1]?.prompt).toContain('Beta Guide');
+    expect(fromDocs[2]).toEqual(GENERIC_SAMPLE_PROMPTS[0]);
+    // Never promise entity/graph cross-document queries.
+    expect(fromDocs.map((prompt) => prompt.prompt).join(' ')).not.toMatch(/entit|graph/i);
+
+    expect(samplePromptsForTitles([])).toEqual([...GENERIC_SAMPLE_PROMPTS]);
+    expect(samplePromptsForTitles(['  ', ''])).toEqual([...GENERIC_SAMPLE_PROMPTS]);
+  });
+
+  it('derives refusal from answer_status and parses retry warnings defensively', () => {
+    const refused = normalizeQueryResponse({
+      ...ENVELOPE,
+      refusal: false,
+      answer_status: 'refused',
+      retry_warnings: ['rate limited', 'timeout'],
+    });
+    expect(refused?.refusal).toBe(true);
+    expect(refused?.retry_warnings).toEqual(['rate limited', 'timeout']);
+
+    const insufficient = normalizeQueryResponse({ ...ENVELOPE, answer_status: 'insufficient_context' });
+    expect(insufficient?.refusal).toBe(true);
+    expect(answerStatusRefusal('insufficient_context')).toBe('insufficient');
+    expect(answerStatusRefusal('answered')).toBeNull();
+
+    expect(normalizeQueryResponse({ ...ENVELOPE, retry_warnings: 'single warning' })?.retry_warnings).toEqual([
+      'single warning',
+    ]);
+    expect(normalizeQueryResponse(ENVELOPE)?.retry_warnings).toEqual([]);
   });
 
   it('normalizes RRF against the 2/(k+1) ceiling, defaulting k to 60', () => {
@@ -835,7 +893,14 @@ describe('useAskStream', () => {
 describe('AskView integration', () => {
   it('morphs the composer into the dock, renders citations, opens the lens', async () => {
     const stream = controlledStream();
-    vi.stubGlobal('fetch', vi.fn(async () => stream.response));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/v1/documents')
+          ? Response.json({ documents: [{ id: 'doc_9', title: 'Quarterly Handbook' }] })
+          : stream.response,
+      ),
+    );
 
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -852,6 +917,14 @@ describe('AskView integration', () => {
     // Launchpad: composer is in the page, no thread yet.
     expect(host.querySelector('form')).not.toBeNull();
     expect(document.body.textContent).toContain('show their work');
+    expect(document.body.textContent).not.toContain('re-reads');
+    expect(document.body.textContent).not.toContain('Sev-1');
+
+    // Once Vault titles load, a welcome card is derived from the corpus.
+    await act(async () => {
+      await tick(30);
+    });
+    expect(document.body.textContent).toContain('Quarterly Handbook');
 
     const textarea = host.querySelector('textarea');
     expect(textarea).not.toBeNull();
@@ -972,7 +1045,7 @@ describe('component rendering', () => {
     expect(markup).toContain('show their work');
     expect(markup).toContain('aria-label="Ask Meridian a question"');
     expect(markup).toContain('5 chunks');
-    expect(markup).toContain('Remediation window');
+    expect(markup).toContain('Corpus overview');
     expect(markup).toContain('Ask Meridian a question');
   });
 
@@ -1312,6 +1385,83 @@ describe('retrieval lab contract', () => {
 
     expect(document.body.textContent).toContain('Network request failed: socket hang up');
     expect(retrieveButton()?.disabled).toBe(false);
+
+    act(() => hostRoot.unmount());
+    host.remove();
+  });
+});
+
+describe('AskView refusal/warnings polish', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows refusal badge, cited-vs-retrieved counts, warnings, and one cycle label', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/v1/documents')
+          ? Response.json({ documents: [] })
+          : stream.response,
+      ),
+    );
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const hostRoot = createRoot(host);
+
+    act(() => {
+      hostRoot.render(
+        <AuthProvider>
+          <AskView />
+        </AuthProvider>,
+      );
+    });
+
+    const textarea = host.querySelector('textarea');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      setter?.call(textarea, 'What is missing?');
+      textarea?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      host
+        .querySelector('form')
+        ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await tick(40);
+    });
+
+    const refusalEnvelope = {
+      ...ENVELOPE,
+      answer: 'I cannot answer from the available context.',
+      answer_status: 'refused',
+      refusal: false,
+      verified: false,
+      cycle_count: 3,
+      source_chunks: [CHUNK, { ...CHUNK, chunk_id: 'chunk_2', id: 'chunk_2', source_id: 'src_2' }],
+      degraded_reason: 'retrieval degraded',
+      retry_warnings: ['rate limited', 'timeout'],
+      verification: { status: 'unchecked', passed: false, scope: 'unchecked', checks: [] },
+    };
+
+    await act(async () => {
+      stream.send('retrieval_complete', { detail: 'hybrid · 2', results: refusalEnvelope.source_chunks });
+      stream.send('token', { text: 'I cannot answer from the available context.' });
+      stream.send('done', refusalEnvelope);
+      stream.close();
+      await tick(120);
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Refused');
+    expect(text).not.toContain('Not checked');
+    expect(text).toContain('Evidence · 0 cited · 2 retrieved');
+    expect(text).toContain('retrieval degraded');
+    expect(text).toContain('Retry warning: rate limited');
+    expect(text).toContain('Retry warning: timeout');
+    // Single cycle label (answer card meta) — no duplicate badge.
+    expect(text.match(/3 cycles/g)?.length ?? 0).toBe(1);
 
     act(() => hostRoot.unmount());
     host.remove();
