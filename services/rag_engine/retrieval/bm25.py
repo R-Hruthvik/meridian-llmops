@@ -344,15 +344,31 @@ class BM25Index:
             indexed_chunks = self._tenant_chunks.get(tenant, [])
 
         doc_scores = np.zeros(len(index.doc_len), dtype=np.float64)
+        matched = np.zeros(len(index.doc_len), dtype=bool)
+        has_nonpositive_idf_match = False
         for token in query_tokens:
-            idf = index.idf.get(token) or 0.0
+            idf = index.idf.get(token)
             term_postings = postings.get(token)
-            if idf == 0.0 or term_postings is None:
+            if idf is None or term_postings is None:
                 continue
             term_positions, term_weights = term_postings
-            doc_scores[term_positions] += idf * term_weights
+            matched[term_positions] = True
+            idf_value = float(idf)
+            if idf_value <= 0.0:
+                has_nonpositive_idf_match = True
+            doc_scores[term_positions] += idf_value * term_weights
 
         candidate_positions = np.flatnonzero(doc_scores > 0.0)
+        if candidate_positions.size == 0 and has_nonpositive_idf_match:
+            # Non-positive IDF matches (all-docs N==df negative IDF, or
+            # small-corpus df==N/2 zero IDF) were filtered out above.
+            # Keep matched docs for small tenants / all-docs matches;
+            # larger majority-but-not-all cases keep legacy behavior.
+            matched_positions = np.flatnonzero(matched)
+            if matched_positions.size > 0 and (
+                matched_positions.size == len(index.doc_len) or len(index.doc_len) <= 2
+            ):
+                candidate_positions = matched_positions
         if candidate_positions.size > top_k:
             threshold = np.partition(doc_scores[candidate_positions], -top_k)[-top_k]
             candidate_positions = candidate_positions[doc_scores[candidate_positions] >= threshold]

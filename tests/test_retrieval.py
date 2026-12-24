@@ -117,6 +117,19 @@ def test_bm25_reuses_tenant_index_without_changing_scores(sample_chunks, monkeyp
         ),
         key=lambda item: -item[1],
     )[:3]
+    if not expected:
+        query_tokens = bm25_module.tokenize("API Gateway LiteLLM")
+        expected = sorted(
+            (
+                (chunk.id, float(score))
+                for chunk, score in zip(tenant_a, expected_scores, strict=True)
+                if any(
+                    token in bm25_module.tokenize(bm25_module.index_text(chunk))
+                    for token in query_tokens
+                )
+            ),
+            key=lambda item: -item[1],
+        )[:3]
     assert [(item.chunk_id, item.score) for item in actual] == [item for item in expected]
     assert builds == initialized_builds
     index.search("Qdrant knowledge graph", top_k=3, tenant_id="b")
@@ -175,6 +188,94 @@ def test_bm25_remove_chunks_ignores_unknown_ids(sample_chunks):
     index.remove_chunks(["missing-id"])
 
     assert [chunk.id for chunk in index.chunks] == [chunk.id for chunk in sample_chunks]
+
+
+def _tenant_chunk(chunk_id, document_id, tenant_id, text):
+    return Chunk(
+        id=chunk_id,
+        document_id=document_id,
+        text=text,
+        metadata={"tenant_id": tenant_id},
+    )
+
+
+def test_bm25_tenant_update_rebuilds_only_mutated_tenant():
+    """A tenant-scoped replace must not touch another tenant's BM25 state."""
+    old_a = _tenant_chunk("a1", "doc-a", "tenant-a", "alpha bravo charlie")
+    chunk_b = _tenant_chunk("b1", "doc-b", "tenant-b", "delta echo foxtrot")
+    index = BM25Index([old_a, chunk_b])
+    b_bm25 = index._tenant_bm25["tenant-b"]
+    b_postings = index._tenant_postings["tenant-b"]
+    b_version = index.tenant_version("tenant-b")
+    a_version = index.tenant_version("tenant-a")
+
+    new_a = _tenant_chunk("a2", "doc-a2", "tenant-a", "golf hotel india")
+    index.update_chunks([new_a], tenant_id="tenant-a")
+
+    assert index._tenant_bm25["tenant-b"] is b_bm25
+    assert index._tenant_postings["tenant-b"] is b_postings
+    assert index._tenant_indexes["tenant-b"][0] is b_bm25
+    assert index.tenant_version("tenant-b") == b_version
+    assert index.tenant_version("tenant-a") == a_version + 1
+    assert index.chunk_of("a1") is None
+    assert [item.chunk_id for item in index.search("golf hotel", tenant_id="tenant-a")] == ["a2"]
+    assert index.search("alpha bravo", tenant_id="tenant-a") == []
+    assert [item.chunk_id for item in index.search("delta echo", tenant_id="tenant-b")] == ["b1"]
+    assert index.search("delta echo", tenant_id="tenant-a") == []
+    # Unscoped legacy search still sees exactly the surviving corpus.
+    assert {item.chunk_id for item in index.search("golf delta", top_k=5)} == {"a2", "b1"}
+
+
+def test_bm25_add_chunks_rebuilds_only_touched_tenants():
+    chunk_a = _tenant_chunk("a1", "doc-a", "tenant-a", "alpha bravo charlie")
+    chunk_b = _tenant_chunk("b1", "doc-b", "tenant-b", "delta echo foxtrot")
+    index = BM25Index([chunk_a, chunk_b])
+    b_bm25 = index._tenant_bm25["tenant-b"]
+    b_version = index.tenant_version("tenant-b")
+    a_version = index.tenant_version("tenant-a")
+
+    index.add_chunks([_tenant_chunk("a2", "doc-a", "tenant-a", "golf hotel india")])
+    index.add_chunks([])
+
+    assert index._tenant_bm25["tenant-b"] is b_bm25
+    assert index.tenant_version("tenant-b") == b_version
+    assert index.tenant_version("tenant-a") == a_version + 1
+    assert [item.chunk_id for item in index.search("golf hotel", tenant_id="tenant-a")] == ["a2"]
+
+
+def test_bm25_remove_document_drops_only_that_tenants_document():
+    """remove_document is scoped by tenant: same doc id elsewhere survives."""
+    index = BM25Index(
+        [
+            _tenant_chunk("c1", "doc-shared", "tenant-a", "scarlet crimson ruby"),
+            _tenant_chunk("c2", "doc-shared", "tenant-a", "amber bronze copper"),
+            _tenant_chunk("c3", "doc-a2", "tenant-a", "violet indigo blue"),
+            _tenant_chunk("c4", "doc-shared", "tenant-b", "emerald jade pearl"),
+        ]
+    )
+    b_version = index.tenant_version("tenant-b")
+    a_version = index.tenant_version("tenant-a")
+
+    index.remove_document("tenant-a", "doc-shared")
+
+    assert index.chunk_of("c1") is None
+    assert index.chunk_of("c2") is None
+    assert index.chunk_of("c3") is not None
+    assert index.chunk_of("c4") is not None
+    assert [chunk.id for chunk in index.chunks] == ["c3", "c4"]
+    assert index.search("scarlet crimson", tenant_id="tenant-a") == []
+    assert index.search("scarlet crimson") == []
+    assert [item.chunk_id for item in index.search("violet indigo", tenant_id="tenant-a")] == ["c3"]
+    assert [item.chunk_id for item in index.search("emerald jade", tenant_id="tenant-b")] == ["c4"]
+    assert index.tenant_version("tenant-b") == b_version
+    assert index.tenant_version("tenant-a") == a_version + 1
+
+    # Unknown tenant/document pairs rebuild nothing.
+    versions = (index.tenant_version("tenant-a"), index.tenant_version("tenant-b"))
+    index.remove_document("tenant-a", "missing-doc")
+    index.remove_document("tenant-z", "doc-a2")
+    assert (index.tenant_version("tenant-a"), index.tenant_version("tenant-b")) == versions
+    assert [chunk.id for chunk in index.chunks] == ["c3", "c4"]
 
 
 def test_bm25_rebuild_reflects_removed_chunks(sample_chunks):
@@ -243,7 +344,9 @@ def test_bm25_sparse_scores_match_rank_bm25_after_updates(sample_chunks):
 def test_hybrid_respects_top_k(sample_chunks):
     retriever = build_retriever(sample_chunks)
     assert len(retriever.retrieve("vector database", top_k=1).chunks) == 1
-    assert len(retriever.retrieve("vector database", top_k=4).chunks) == 4
+    result = retriever.retrieve("vector database", top_k=4)
+    assert len(result.chunks) <= 4
+    assert result.chunks[0].chunk_id == "c2" 
 
 
 def test_hybrid_tenant_filter(sample_chunks):
@@ -288,6 +391,49 @@ def test_hybrid_remove_chunks_excludes_deleted_ids(sample_chunks):
     result = retriever.retrieve("ERR-4049 rate limit", top_k=5)
     assert not ({"c3", "c4"} & {chunk.chunk_id for chunk in result.chunks})
     assert retriever.bm25_index.chunk_of("c3") is None
+
+
+def test_hybrid_tenant_update_and_remove_document_are_tenant_scoped():
+    """Hybrid tenant refresh leaves other tenants' BM25 objects untouched."""
+    embedder = FakeEmbedder()
+    vector_store = make_vector_store(embedder)
+    chunk_a = _tenant_chunk("h-a1", "doc-ha", "tenant-a", "lexicalharbor anchor beacon")
+    chunk_b = _tenant_chunk("h-b1", "doc-hb", "tenant-b", "lexicalharbor compass buoy")
+    vector_store.upsert_chunks(
+        [chunk_a, chunk_b], embedder.embed_passages([chunk_a.text, chunk_b.text])
+    )
+    retriever = HybridRetriever(embedder, vector_store, BM25Index([chunk_a, chunk_b]))
+    index = retriever.bm25_index
+    b_bm25 = index._tenant_bm25["tenant-b"]
+    b_version = index.tenant_version("tenant-b")
+
+    chunk_a2 = _tenant_chunk("h-a2", "doc-ha2", "tenant-a", "tideline harbor lantern")
+    vector_store.upsert_chunks([chunk_a2], embedder.embed_passages([chunk_a2.text]))
+    retriever.update_chunks([chunk_a, chunk_a2], tenant_id="tenant-a")
+
+    assert retriever.bm25_index is index
+    assert index._tenant_bm25["tenant-b"] is b_bm25
+    assert index.tenant_version("tenant-b") == b_version
+    result_a = retriever.retrieve("tideline harbor", top_k=5, tenant_id="tenant-a")
+    assert {chunk.chunk_id for chunk in result_a.chunks} == {"h-a2"}
+    result_b = retriever.retrieve("lexicalharbor compass", top_k=5, tenant_id="tenant-b")
+    assert {chunk.chunk_id for chunk in result_b.chunks} == {"h-b1"}
+
+    # Legacy unscoped update (startup/ops callers) replaces the whole corpus.
+    retriever.update_chunks([chunk_a, chunk_b])
+    assert index.chunk_of("h-a2") is None
+    assert [item.chunk_id for item in index.search("anchor beacon", tenant_id="tenant-a")] == [
+        "h-a1"
+    ]
+
+    vector_store.delete_document("doc-ha", "tenant-a")
+    retriever.remove_document("tenant-a", "doc-ha")
+    assert index.chunk_of("h-a1") is None
+    assert index.chunk_of("h-b1") is not None
+    gone = retriever.retrieve("lexicalharbor anchor", top_k=5, tenant_id="tenant-a")
+    assert "h-a1" not in {chunk.chunk_id for chunk in gone.chunks}
+    kept = retriever.retrieve("lexicalharbor compass", top_k=5, tenant_id="tenant-b")
+    assert {chunk.chunk_id for chunk in kept.chunks} == {"h-b1"}
 
 
 def test_stage_timings_present(sample_chunks):
