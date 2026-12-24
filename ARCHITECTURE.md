@@ -11,8 +11,8 @@ web/ (React + Vite) ──HTTP/SSE──> services/rag_engine (FastAPI :8000)
                                       ├── Qdrant (vectors + payloads)
                                       ├── storage/ (chunk text, metadata, manifest)
                                       ├── in-process BM25 index
-                                      ├── SQLite app DB (verified_rag.db: documents, chunks,
-                                      │   review queue, answers, claims, citations)
+                                      ├── SQLite app DB (verified_rag.db: review queue tables
+                                      │   documents/chunks/extracted_fields/review_items)
                                       └── optional Neo4j graph
 
 services/gateway (FastAPI :8001) ──> LiteLLMClient ──> provider

@@ -118,7 +118,11 @@ def test_models_module_has_no_sqlalchemy_imports():
 
 
 def test_orm_models_live_in_db_models_and_stay_reexported():
-    """Issue #66: tables live in db_models and remain importable from models."""
+    """Issue #66: tables live in db_models and remain importable from models.
+
+    Dead answer/claim/citation tables were pruned (no runtime readers/writers);
+    review/query paths still read+write the remaining four tables.
+    """
     from packages.core import db_models
     from packages.core.db_models import Base
 
@@ -127,16 +131,25 @@ def test_orm_models_live_in_db_models_and_stay_reexported():
         "chunks",
         "extracted_fields",
         "review_items",
-        "answers",
-        "claims",
-        "citations",
     }
+    for dead in ("answers", "claims", "citations"):
+        assert dead not in Base.metadata.tables
+        assert not hasattr(db_models, "ORMAnswer") if dead == "answers" else True
+        assert not hasattr(db_models, "ORMClaim") if dead == "claims" else True
+        assert not hasattr(db_models, "ORMCitation") if dead == "citations" else True
 
-    # Backward-compatible re-exports must keep working during the transition.
+    # Backward-compatible re-exports must keep working for active models.
     from packages.core.models import Base as ReexportedBase
-    from packages.core.models import ExtractedField, ORMDocument, ReviewItem
+    from packages.core.models import ExtractedField, ORMChunk, ORMDocument, ReviewItem
 
     assert ReexportedBase is db_models.Base
     assert ORMDocument is db_models.ORMDocument
+    assert ORMChunk is db_models.ORMChunk
     assert ReviewItem is db_models.ReviewItem
     assert ExtractedField is db_models.ExtractedField
+
+    # Dead models are not re-exported.
+    from packages.core import models
+
+    for name in ("ORMAnswer", "ORMClaim", "ORMCitation"):
+        assert not hasattr(models, name)
