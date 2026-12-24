@@ -291,6 +291,10 @@ class QueryResponse(BaseModel):
         None,
         description="Why this response was produced on a degraded path (e.g. LLM generation failed); null when a normal generation succeeded",
     )
+    retry_warnings: list[str] = Field(
+        default_factory=list,
+        description="Non-fatal degradations during retry cycles (e.g. query reformulation fell back to a deterministic rewrite); empty when no cycle degraded",
+    )
     serving_provider: str | None = Field(
         "openai",
         description="Upstream LLM provider that generated the response; null when no LLM served it",
