@@ -183,7 +183,7 @@ async def test_oversized_upload_stops_reading_at_limit(upload_client):
             return data
 
     upload = OversizedUpload()
-    result = await app_module.upload_documents_endpoint([upload], "default")
+    result = await app_module.upload_documents_endpoint([upload], "default", tenant_id="default")
     assert result["results"][0]["status"] == "rejected"
     assert upload.consumed <= 17
     assert pipeline.storage.list_documents() == []
