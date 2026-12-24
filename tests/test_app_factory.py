@@ -82,7 +82,6 @@ class FakeGuardrails:
 def fake_overrides():
     return {
         "vector_store": FakeVectorStore(),
-        "graph_store": FakeGraph(),
         "ingestion_pipeline": FakePipeline(),
         "tracer": FakeTracer(),
         "retriever": FakeRetriever(),
@@ -268,7 +267,7 @@ def test_fresh_import_does_not_touch_services_filesystem_or_network():
         from unittest.mock import patch
         import httpx
         import qdrant_client
-        from services.ingestion import embedder, graph_store, pipeline, vector_store
+        from services.ingestion import embedder, pipeline, vector_store
         from services.gateway import client
         from services.gateway.guardrails import input_rails, output_rails
         from services.rag_engine.observability import langfuse_client
@@ -281,7 +280,6 @@ def test_fresh_import_does_not_touch_services_filesystem_or_network():
         patches = [
             patch.object(qdrant_client, "QdrantClient", side_effect=blocked),
             patch.object(embedder, "FastEmbedEmbedder", side_effect=blocked),
-            patch.object(graph_store, "KnowledgeGraphStore", side_effect=blocked),
             patch.object(pipeline, "IngestionPipeline", side_effect=blocked),
             patch.object(vector_store, "QdrantChunkStore", side_effect=blocked),
             patch.object(client, "LiteLLMClient", side_effect=blocked),

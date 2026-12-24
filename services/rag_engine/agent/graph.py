@@ -15,7 +15,6 @@ from packages.core.errors import ProviderConfigError, ProviderError
 from packages.core.models import Entity, SearchResult, default_retrieval_top_k
 from packages.core.settings import get_settings
 from services.gateway.client import LiteLLMClient
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.reformulator import deterministic_reformulate
 from services.rag_engine.agent.refusal import SafeRefusalGenerator
 from services.rag_engine.agent.state import RagAgentState
@@ -38,7 +37,6 @@ MAX_TOP_K = 20
 # default/requested base of 5 the sequence is 5 -> 10 -> 10 (not 20), so a
 # 2-cycle golden run, whose only retry is 5 -> 10, is unchanged.
 RETRY_TOP_K_CAP = 10
-MAX_GRAPH_FACTS = 5
 _REFORMULATE_PROMPT = (
     "Rewrite the source question as one concise, keyword-rich search query (at most 12 words). Preserve proper nouns, "
     "numbers, product names, and error codes exactly. Add 2–4 likely topic keywords without changing "
@@ -107,35 +105,6 @@ def _to_search_result(ranked: RankedChunk) -> SearchResult:
 def _result_dict(source: SearchResult | Mapping[str, Any]) -> dict[str, Any]:
     return source.model_dump() if isinstance(source, SearchResult) else dict(source)
 
-
-def _format_graph_facts(
-    graph_context: list[dict[str, Any]], selected_chunks: list[dict[str, Any]]
-) -> str:
-    selected_ids = {str(chunk.get("chunk_id", "")) for chunk in selected_chunks}
-    citations_by_chunk = {
-        str(chunk.get("chunk_id", "")): index
-        for index, chunk in enumerate(selected_chunks, start=1)
-    }
-    lines = []
-    for edge in graph_context:
-        chunk_ids = [chunk_id for chunk_id in edge["chunk_ids"] if chunk_id in selected_ids]
-        if not chunk_ids:
-            continue
-        citations = sorted({citations_by_chunk[chunk_id] for chunk_id in chunk_ids})
-        citation_markers = "".join(f"[{index}]" for index in citations)
-        lines.append(
-            f"- {edge['source_entity']} -[{edge['relation_type']}]-> {edge['target_entity']} "
-            f"(source chunk IDs: {', '.join(chunk_ids)}; cite: {citation_markers})"
-        )
-        if len(lines) == MAX_GRAPH_FACTS:
-            break
-    if not lines:
-        return ""
-    return (
-        "\n\nGraph facts:\n"
-        "Use each relation only when supported by its listed source chunks; cite the matching numbered source.\n"
-        + "\n".join(lines)
-    )
 
 
 def _active_llm_config(getter: Callable[[], Mapping[str, Any]] | None) -> dict[str, Any]:
@@ -275,12 +244,9 @@ async def _rewrite_query(
 
 def build_rag_agent_graph(
     retriever: Any,
-    graph_store: KnowledgeGraphStore,
     llm_client: LiteLLMClient | None = None,
     llm_config_getter: Callable[[], Mapping[str, Any]] | None = None,
     min_dense_score: float = 0.60,
-    graph_enabled: bool = False,
-    graph_context_enabled: bool = False,
     debug_log_prompts: bool = False,
     verify_mode: VerificationMode | None = None,
     verify_fn: Callable[..., Awaitable[VerificationResult]] | None = None,
@@ -326,113 +292,6 @@ def build_rag_agent_graph(
         entities: list[Entity] = []
         graph_context: list[dict[str, Any]] = []
 
-        if graph_enabled:
-            tenant_id = state.get("tenant_id", "default")
-            tenant_entities = graph_store.get_entities(tenant_id=tenant_id)
-            tenant_entities_by_name = {entity.name: entity for entity in tenant_entities}
-            query_words = [re.sub(r"[^\w-]", "", word).strip() for word in query.split()]
-            stopwords = {
-                "the",
-                "and",
-                "for",
-                "what",
-                "which",
-                "who",
-                "does",
-                "did",
-                "is",
-                "are",
-                "was",
-                "were",
-                "its",
-                "how",
-                "why",
-                "when",
-                "where",
-                "use",
-                "uses",
-                "used",
-                "using",
-                "each",
-                "provide",
-                "because",
-                "between",
-                "from",
-                "with",
-                "that",
-                "this",
-                "into",
-                "about",
-                "can",
-                "will",
-            }
-            exact_hits: list[Entity] = []
-            fuzzy_hits: list[Entity] = []
-            seen: set[str] = set()
-            normalized_query = " ".join(re.findall(r"\w+", query.casefold()))
-            for candidate in tenant_entities:
-                name = candidate.normalized_name or " ".join(
-                    re.findall(r"\w+", candidate.name.casefold())
-                )
-                if name and f" {name} " in f" {normalized_query} " and candidate.name not in seen:
-                    exact_hits.append(candidate)
-                    seen.add(candidate.name)
-            for word in query_words:
-                lowered = word.lower()
-                if len(lowered) < 3 or lowered in stopwords:
-                    continue
-                entity = graph_store.get_entity_by_lowercase_name(lowered, tenant_id=tenant_id)
-                if entity and entity.name not in seen:
-                    exact_hits.append(entity)
-                    seen.add(entity.name)
-                else:
-                    for entity_name, candidate in tenant_entities_by_name.items():
-                        if entity_name in seen:
-                            continue
-                        name = entity_name.lower()
-                        if min(len(lowered), len(name)) >= 5 and lowered == name:
-                            fuzzy_hits.append(candidate)
-                            seen.add(entity_name)
-            entities.extend(exact_hits[:8])
-            entities.extend(fuzzy_hits[: max(0, 12 - len(entities))])
-            matched_names = {entity.name for entity in entities}
-            frontier = list(entities)
-            source_chunk_ids = {source.chunk_id for source in sources}
-            traversed: set[tuple[str, str, str]] = set()
-            for _depth in range(2):
-                next_frontier: list[Entity] = []
-                for entity in frontier:
-                    for relation in graph_store.query_neighborhood(
-                        entity.name, tenant_id=tenant_id
-                    ):
-                        edge = (
-                            relation.source_entity,
-                            relation.relation_type,
-                            relation.target_entity,
-                        )
-                        if edge not in traversed:
-                            traversed.add(edge)
-                            cited_chunk_ids = sorted(set(relation.chunk_ids) & source_chunk_ids)
-                            if graph_context_enabled and cited_chunk_ids:
-                                graph_context.append(
-                                    {
-                                        "source_entity": relation.source_entity,
-                                        "relation_type": relation.relation_type,
-                                        "target_entity": relation.target_entity,
-                                        "chunk_ids": cited_chunk_ids,
-                                    }
-                                )
-                        for target in (relation.source_entity, relation.target_entity):
-                            if target and target not in matched_names:
-                                matched_names.add(target)
-                                graph_entity = tenant_entities_by_name.get(target)
-                                if graph_entity:
-                                    entities.append(graph_entity)
-                                    next_frontier.append(graph_entity)
-                frontier = next_frontier
-            if not entities and tenant_entities:
-                entities = tenant_entities[:10]
-
         timings = dict(state.get("timings_ms") or {})
         for stage, value in (result.timings_ms or {}).items():
             timings[stage] = timings.get(stage, 0.0) + (value or 0.0)
@@ -473,10 +332,6 @@ def build_rag_agent_graph(
                 "verification_result": VerificationResult(status="unchecked", scope="unchecked"),
             }
 
-        if graph_context_enabled and state.get("graph_context"):
-            prompt.messages[1]["content"] += _format_graph_facts(
-                state["graph_context"], selected_chunks
-            )
 
         cfg = _active_llm_config(llm_config_getter)
         token_sink = ((config or {}).get("configurable") or {}).get("token_sink")

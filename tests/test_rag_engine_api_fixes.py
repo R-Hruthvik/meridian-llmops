@@ -165,8 +165,7 @@ def test_query_top_k_reaches_the_retriever_with_source_metadata(client, monkeypa
         "agent_graph",
         build_rag_agent_graph(
             retriever=recorder,
-            graph_store=app_module.graph_store,
-            llm_client=app_module.llm_client,
+                llm_client=app_module.llm_client,
             llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
         ),
     )
@@ -208,8 +207,7 @@ def test_generation_has_one_timed_event_with_usage_in_diagnostics(client, monkey
         "agent_graph",
         build_rag_agent_graph(
             retriever=recorder,
-            graph_store=app_module.graph_store,
-            llm_client=app_module.llm_client,
+                llm_client=app_module.llm_client,
             llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
             tracer=tracer,
         ),

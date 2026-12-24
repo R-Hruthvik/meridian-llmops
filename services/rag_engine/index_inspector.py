@@ -14,7 +14,6 @@ from sqlalchemy import inspect, text
 from packages.core.config import get_settings
 from packages.core.models import (
     BackendHealth,
-    GraphIndexStatus,
     IndexStatusResponse,
     LexicalIndexStatus,
     RelationalIndexStatus,
@@ -37,10 +36,6 @@ def _safe_attr(obj: Any, name: str, default: Any = None) -> Any:
 def _vector_endpoint() -> str:
     s = get_settings()
     return f"http://{s.qdrant_host}:{s.qdrant_port}"
-
-
-def _graph_endpoint() -> str:
-    return get_settings().neo4j_uri
 
 
 def _read_vector(vector_store: Any) -> tuple[VectorIndexStatus, BackendHealth]:
@@ -106,74 +101,6 @@ def _read_vector(vector_store: Any) -> tuple[VectorIndexStatus, BackendHealth]:
                 is_fallback=False,
                 endpoint=endpoint,
                 detail=f"Qdrant query failed: {e}",
-            ),
-        )
-
-
-def _read_graph(graph_store: Any) -> tuple[GraphIndexStatus, BackendHealth]:
-    """Reads Neo4j node/relationship counts; falls back to the in-process graph."""
-    endpoint = _graph_endpoint()
-    driver = _safe_attr(graph_store, "driver")
-    live = driver is not None and not _safe_attr(graph_store, "is_fallback", False)
-
-    if not live:
-        entities = _safe_attr(graph_store, "entities")
-        relationships = _safe_attr(graph_store, "relationships")
-        node_count = len(entities) if isinstance(entities, dict) else None
-        rel_count = len(relationships) if isinstance(relationships, list) else None
-        return (
-            GraphIndexStatus(
-                node_count=node_count,
-                relationship_count=rel_count,
-                entity_index_size=node_count,
-                is_fallback=True,
-                detail=(
-                    "No live Neo4j driver in use; counts are the in-process fallback graph, "
-                    "not persisted state."
-                ),
-            ),
-            BackendHealth(
-                reachable=False,
-                is_fallback=True,
-                endpoint=endpoint,
-                detail="Neo4j unreachable or not in use - serving the in-memory graph fallback.",
-            ),
-        )
-
-    try:
-        with driver.session() as session:
-            node_count = int(session.run("MATCH (n) RETURN count(n) AS c").single()["c"])
-            rel_count = int(session.run("MATCH ()-[r]->() RETURN count(r) AS c").single()["c"])
-        return (
-            GraphIndexStatus(
-                node_count=node_count,
-                relationship_count=rel_count,
-                entity_index_size=node_count,
-                is_fallback=False,
-                detail="Read live from Neo4j.",
-            ),
-            BackendHealth(
-                reachable=True,
-                is_fallback=False,
-                endpoint=endpoint,
-                detail="Neo4j answered live count queries.",
-            ),
-        )
-    except Exception as e:  # noqa: BLE001 - degraded reporting beats a 500
-        logger.warning("Neo4j live inspection failed: %s", e)
-        return (
-            GraphIndexStatus(
-                node_count=None,
-                relationship_count=None,
-                entity_index_size=None,
-                is_fallback=True,
-                detail=f"Neo4j query failed, so no counts are reported: {e}",
-            ),
-            BackendHealth(
-                reachable=False,
-                is_fallback=True,
-                endpoint=endpoint,
-                detail=f"Neo4j query failed: {e}",
             ),
         )
 
@@ -272,7 +199,6 @@ async def _read_relational(db: Any) -> tuple[RelationalIndexStatus, BackendHealt
 async def build_index_status(
     *,
     vector_store: Any,
-    graph_store: Any,
     retriever: Any,
     db: Any,
 ) -> IndexStatusResponse:
@@ -282,18 +208,15 @@ async def build_index_status(
     section is read independently so one failure cannot blank out the rest.
     """
     vector, vector_health = _read_vector(vector_store)
-    graph, graph_health = _read_graph(graph_store)
     lexical, lexical_health = _read_lexical(retriever)
     relational, relational_health = await _read_relational(db)
 
     return IndexStatusResponse(
         vector=vector,
-        graph=graph,
         lexical=lexical,
         relational=relational,
         backends={
             "vector": vector_health,
-            "graph": graph_health,
             "lexical": lexical_health,
             "relational": relational_health,
         },

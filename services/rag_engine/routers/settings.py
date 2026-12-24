@@ -8,7 +8,7 @@ taking effect.
 
 import asyncio
 import time
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import httpx
@@ -32,7 +32,6 @@ from services.rag_engine.routers._state import (
     _save_persisted_settings,
     _settings,
     _settings_lock,
-    graph_store_ref,
     llm_client_ref,
     masked_llm_view,
     retriever_ref,
@@ -44,7 +43,6 @@ router = APIRouter()
 
 # Resolve shared services through the aggregation module at call time so tests
 # that rebind ``routers.api.<name>`` are honoured.
-graph_store: Any = graph_store_ref
 retriever: Any = retriever_ref
 llm_client: Any = llm_client_ref
 tracer: Any = tracer_ref
@@ -405,12 +403,9 @@ async def update_llm_settings(
             pass
         new_agent_graph = build_rag_agent_graph(
             retriever=retriever,
-            graph_store=cast(Any, graph_store),
             llm_client=llm_client,
             llm_config_getter=_resolve_active_llm_config_with_secrets,
             min_dense_score=_settings.min_dense_score,
-            graph_enabled=_settings.graph_enabled,
-            graph_context_enabled=_settings.graph_context_enabled,
             debug_log_prompts=_settings.debug_log_prompts,
             verify_mode=_settings.verify_mode,
             tracer=tracer,

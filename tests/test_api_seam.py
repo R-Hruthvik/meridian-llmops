@@ -6,7 +6,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from packages.core.models import Chunk
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.app import app
 from services.rag_engine.retrieval.hybrid import RankedChunk, RetrievalResult
@@ -28,7 +27,6 @@ def _install_answer_graph(monkeypatch, chunk: Chunk, answer: str, verify_fn=None
     llm = FakeLLM(content=answer)
     graph = build_rag_agent_graph(
         retriever=_FixedRetriever(chunk),
-        graph_store=KnowledgeGraphStore(in_memory=True),
         llm_client=llm,
         min_dense_score=0.70,
         verify_mode="citations",

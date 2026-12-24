@@ -85,23 +85,6 @@ def test_manifest_failure_rolls_back_new_document(tmp_path, monkeypatch):
     assert store.count(tenant_id="default") == 0
 
 
-def test_graph_failure_rolls_back_partial_graph_state(tmp_path, monkeypatch):
-    pipeline, store = build_pipeline(tmp_path)
-    original_extract = pipeline.graph_store.extract_and_store
-
-    def fail_after_graph_write(doc_id, text):
-        original_extract(doc_id, text)
-        raise RuntimeError("simulated graph failure")
-
-    monkeypatch.setattr(pipeline.graph_store, "extract_and_store", fail_after_graph_write)
-    with pytest.raises(IngestionError):
-        pipeline.ingest_file("handbook.md", DOC_TEXT.encode("utf-8"))
-
-    assert pipeline.graph_store.entities == {}
-    assert pipeline.graph_store.relationships == []
-    assert pipeline.storage.list_documents() == []
-    assert store.count(tenant_id="default") == 0
-
 
 def test_partial_storage_failure_removes_original_without_metadata(tmp_path, monkeypatch):
     pipeline, store = build_pipeline(tmp_path)
@@ -168,37 +151,6 @@ def test_failed_old_disk_delete_restores_old_vectors_on_update(tmp_path, monkeyp
     assert store.count(tenant_id="default") == first.chunks
 
 
-def test_failed_old_graph_delete_restores_all_old_state_on_update(tmp_path, monkeypatch):
-    pipeline, store = build_pipeline(tmp_path)
-    first = pipeline.ingest_file("handbook.md", DOC_TEXT.encode("utf-8"))
-    old_chunk_ids = pipeline.graph_store._tenant_doc_chunks[("default", first.document_id)].copy()
-    old_entities = pipeline.graph_store._doc_entities[first.document_id].copy()
-    old_relationships = list(pipeline.graph_store._doc_relationships[first.document_id])
-    original_delete = pipeline.graph_store.delete_by_document
-
-    def fail_after_graph_delete(doc_id, tenant_id="default"):
-        result = original_delete(doc_id, tenant_id=tenant_id)
-        if doc_id == first.document_id:
-            raise RuntimeError("simulated graph delete failure")
-        return result
-
-    monkeypatch.setattr(pipeline.graph_store, "delete_by_document", fail_after_graph_delete)
-    with pytest.raises(IngestionError):
-        pipeline.ingest_file("handbook.md", (DOC_TEXT + " New policy.").encode("utf-8"))
-
-    assert [doc["id"] for doc in pipeline.storage.list_documents()] == [first.document_id]
-    assert store.count(tenant_id="default") == first.chunks
-    assert pipeline.graph_store._doc_entities[first.document_id] == old_entities
-    assert pipeline.graph_store._doc_relationships[first.document_id] == old_relationships
-    assert pipeline.graph_store._tenant_doc_chunks[("default", first.document_id)] == old_chunk_ids
-
-    monkeypatch.setattr(pipeline.graph_store, "delete_by_document", original_delete)
-    assert pipeline.delete_document(first.document_id) is True
-    assert ("default", first.document_id) not in pipeline.graph_store._tenant_doc_chunks
-    assert not old_chunk_ids & {
-        chunk_id for entity in pipeline.graph_store.get_entities() for chunk_id in entity.chunk_ids
-    }
-
 
 def test_manifest_failure_during_update_preserves_old_document(tmp_path, monkeypatch):
     pipeline, store = build_pipeline(tmp_path)
@@ -231,7 +183,6 @@ def test_delete_qdrant_failure_preserves_disk_and_graph(tmp_path, monkeypatch):
 
     assert [doc["id"] for doc in pipeline.storage.list_documents()] == [result.document_id]
     assert store.count(tenant_id="default") == result.chunks
-    assert pipeline.graph_store._doc_entities.get(result.document_id)
 
 
 def test_manifest_failure_before_delete_preserves_document(tmp_path, monkeypatch):

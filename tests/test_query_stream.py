@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 from packages.core.errors import ProviderError
 from packages.core.models import Chunk, QueryRequest
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.app import app
 from services.rag_engine.retrieval.hybrid import RankedChunk, RetrievalResult
@@ -37,7 +36,6 @@ def _install_graph(monkeypatch, llm: FakeStreamingLLM) -> FakeStreamingLLM:
     )
     graph = build_rag_agent_graph(
         retriever=_FixedRetriever(chunk),
-        graph_store=KnowledgeGraphStore(in_memory=True),
         llm_client=llm,
         min_dense_score=0.70,
         verify_mode="citations",
@@ -419,7 +417,6 @@ def test_stream_done_frame_insufficient_context_offline(monkeypatch):
     llm = FakeStreamingLLM(["unused"])
     graph = build_rag_agent_graph(
         retriever=_EmptyRetriever(),
-        graph_store=KnowledgeGraphStore(in_memory=True),
         llm_client=llm,
         min_dense_score=0.70,
         verify_mode="citations",
@@ -656,7 +653,6 @@ def test_stream_done_surfaces_reformulation_retry_warning(monkeypatch):
 
     graph = build_rag_agent_graph(
         FlakyRetriever(),
-        KnowledgeGraphStore(in_memory=True),
         llm_client=FakeStreamingLLM(["Qdrant stores vectors [1]."]),
         reformulate_fn=failing_reformulate,
         verify_mode="citations",

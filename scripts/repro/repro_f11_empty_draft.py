@@ -14,7 +14,6 @@ from packages.core.config import get_settings
 from packages.core.errors import ProviderError
 from packages.core.models import Chunk
 from services.ingestion.embedder import FastEmbedEmbedder
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.ingestion.vector_store import QdrantChunkStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.retrieval.hybrid import HybridRetriever
@@ -43,7 +42,7 @@ async def main():
         embedder=embedder, vector_store=vector_store, bm25_index=BM25Index(chunks)
     )
     graph = build_rag_agent_graph(
-        retriever, KnowledgeGraphStore(in_memory=True), llm_client=FailingClient()
+        retriever, llm_client=FailingClient()
     )
     try:
         state = await graph.ainvoke(

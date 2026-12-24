@@ -371,7 +371,6 @@ async def measure_full_query(
     retriever: Any,
     cases: list[dict[str, Any]],
     *,
-    graph_store: Any | None = None,
     provider_config: dict[str, Any] | None = None,
     top_k: int = 5,
     tenant_id: str = "default",
@@ -392,11 +391,8 @@ async def measure_full_query(
 
     from packages.core.settings import get_settings
     from services.gateway.client import LiteLLMClient
-    from services.ingestion.graph_store import KnowledgeGraphStore
     from services.rag_engine.agent.graph import build_rag_agent_graph
 
-    if graph_store is None:
-        graph_store = KnowledgeGraphStore(in_memory=True)
     if min_dense_score is None:
         min_dense_score = get_settings().min_dense_score
 
@@ -404,7 +400,6 @@ async def measure_full_query(
     try:
         graph = build_rag_agent_graph(
             retriever=retriever,
-            graph_store=graph_store,
             llm_client=llm_client,
             llm_config_getter=lambda: provider_config,
             min_dense_score=min_dense_score,

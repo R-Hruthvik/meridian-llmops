@@ -86,15 +86,6 @@ class Settings(BaseSettings):
     vector_backend: Literal["qdrant", "qdrant_local"] = "qdrant"
     qdrant_local_path: str = "storage/qdrant"
 
-    # Neo4j Knowledge Graph
-    neo4j_uri: str = "bolt://localhost:7687"
-    neo4j_user: str = "neo4j"
-    neo4j_password: str = Field(default_factory=lambda: os.environ.get("NEO4J_PASSWORD", ""))
-    # Graph storage/traversal and generation augmentation are independently gated.
-    graph_enabled: bool = False
-    # Experimental graph context stays off until a multi-hop A/B eval shows a gain.
-    graph_context_enabled: bool = False
-
     # Langfuse Observability
     langfuse_host: str = "http://localhost:3000"
     langfuse_public_key: str | None = Field(

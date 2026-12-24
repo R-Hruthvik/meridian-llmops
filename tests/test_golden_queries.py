@@ -36,7 +36,6 @@ def seeded_golden_client(monkeypatch):
     app_module.retriever.update_chunks(app_module.vector_store.get_all_chunks())
     app_module.agent_graph = build_rag_agent_graph(
         retriever=app_module.retriever,
-        graph_store=app_module.graph_store,
         llm_client=llm,
         llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
         min_dense_score=0.0,

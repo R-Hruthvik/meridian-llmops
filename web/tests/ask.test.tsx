@@ -240,8 +240,6 @@ describe('formatting helpers', () => {
     expect(fromDocs[0]?.prompt).toContain('Alpha Report');
     expect(fromDocs[1]?.prompt).toContain('Beta Guide');
     expect(fromDocs[2]).toEqual(GENERIC_SAMPLE_PROMPTS[0]);
-    // Never promise entity/graph cross-document queries.
-    expect(fromDocs.map((prompt) => prompt.prompt).join(' ')).not.toMatch(/entit|graph/i);
 
     expect(samplePromptsForTitles([])).toEqual([...GENERIC_SAMPLE_PROMPTS]);
     expect(samplePromptsForTitles(['  ', ''])).toEqual([...GENERIC_SAMPLE_PROMPTS]);

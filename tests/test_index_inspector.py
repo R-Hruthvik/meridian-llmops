@@ -48,8 +48,8 @@ def test_index_status_reports_every_section_when_backends_are_down(client):
     assert response.status_code == 200
     body = response.json()
 
-    assert set(body) == {"vector", "graph", "lexical", "relational", "backends", "storage"}
-    for section in ("vector", "graph", "lexical", "relational"):
+    assert set(body) == {"vector", "lexical", "relational", "backends", "storage"}
+    for section in ("vector", "lexical", "relational"):
         assert isinstance(body[section], dict), f"{section} section missing"
 
     for name, backend in body["backends"].items():
@@ -113,7 +113,7 @@ async def test_fresh_boot_creates_no_dead_tables(tmp_path):
 @pytest.mark.asyncio
 async def test_relational_row_counts_reflect_rows_written_by_the_test(db_session):
     """Row counts must come from SELECT COUNT(*), not a constant."""
-    from services.rag_engine.app import graph_store, retriever, vector_store
+    from services.rag_engine.app import retriever, vector_store
 
     db_session.add_all(
         ORMDocument(id=f"doc_{i}", title=f"Doc {i}", file_type="txt") for i in range(3)
@@ -121,7 +121,7 @@ async def test_relational_row_counts_reflect_rows_written_by_the_test(db_session
     await db_session.commit()
 
     status = await build_index_status(
-        vector_store=vector_store, graph_store=graph_store, retriever=retriever, db=db_session
+        vector_store=vector_store, retriever=retriever, db=db_session
     )
 
     counts = {table.name: table.row_count for table in status.relational.tables}
@@ -135,7 +135,7 @@ async def test_relational_row_counts_reflect_rows_written_by_the_test(db_session
 async def test_vector_section_reports_unavailable_without_fallback(db_session):
     """A dead Qdrant must not advertise a removed in-process fallback."""
     status = await build_index_status(
-        vector_store=_DeadStore(), graph_store=_DeadStore(), retriever=_DeadStore(), db=db_session
+        vector_store=_DeadStore(), retriever=_DeadStore(), db=db_session
     )
 
     assert status.vector.is_fallback is False
@@ -146,18 +146,6 @@ async def test_vector_section_reports_unavailable_without_fallback(db_session):
     assert status.backends["vector"].is_fallback is False
     assert status.backends["vector"].detail
 
-
-@pytest.mark.asyncio
-async def test_graph_section_is_fallback_when_backend_unreachable(db_session):
-    from services.rag_engine.app import retriever, vector_store
-
-    status = await build_index_status(
-        vector_store=vector_store, graph_store=_DeadStore(), retriever=retriever, db=db_session
-    )
-
-    assert status.graph.is_fallback is True
-    assert status.graph.node_count is None
-    assert status.backends["graph"].reachable is False
 
 
 @pytest.mark.asyncio
@@ -170,7 +158,6 @@ async def test_build_index_status_never_raises_on_a_dead_backend():
 
     status = await build_index_status(
         vector_store=_DeadStore(),
-        graph_store=_DeadStore(),
         retriever=_DeadStore(),
         db=_DeadSession(),
     )
@@ -183,10 +170,10 @@ async def test_build_index_status_never_raises_on_a_dead_backend():
 @pytest.mark.asyncio
 async def test_lexical_corpus_size_is_read_from_the_live_retriever(db_session):
     """BM25 corpus size tracks real indexed chunks rather than a hardcoded figure."""
-    from services.rag_engine.app import graph_store, ingestion_pipeline, retriever, vector_store
+    from services.rag_engine.app import ingestion_pipeline, retriever, vector_store
 
     before = await build_index_status(
-        vector_store=vector_store, graph_store=graph_store, retriever=retriever, db=db_session
+        vector_store=vector_store, retriever=retriever, db=db_session
     )
     assert before.lexical.corpus_size == len(retriever.bm25_index.chunks)
 
@@ -198,7 +185,7 @@ async def test_lexical_corpus_size_is_read_from_the_live_retriever(db_session):
     retriever.update_chunks(vector_store.get_all_chunks(None))
 
     after = await build_index_status(
-        vector_store=vector_store, graph_store=graph_store, retriever=retriever, db=db_session
+        vector_store=vector_store, retriever=retriever, db=db_session
     )
     assert after.lexical.corpus_size == len(retriever.bm25_index.chunks)
     assert after.lexical.corpus_size > before.lexical.corpus_size

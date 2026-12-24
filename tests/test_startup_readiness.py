@@ -55,9 +55,8 @@ def test_health_ready_reports_real_checks(seeded):
         resp = client.get("/health/ready")
         assert resp.status_code == 200
         data = resp.json()
-        assert set(data) == {"ready", "graph"}
+        assert set(data) == {"ready"}
         assert data["ready"] is True
-        assert data["graph"] == "disabled"
 
 
 def test_health_live_ok(seeded):

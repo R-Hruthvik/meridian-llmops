@@ -140,13 +140,6 @@ class TestFix3ConfigSecrets:
             "config.py must not contain the old hardcoded litellm key"
         )
 
-    def test_no_hardcoded_neo4j_password(self):
-        from packages.core.config import Settings
-
-        s = Settings()
-        assert s.neo4j_password != "meridian_password", (
-            "neo4j_password must not have the old hardcoded default"
-        )
 
     def test_non_secret_defaults_preserved(self):
         from packages.core.config import Settings

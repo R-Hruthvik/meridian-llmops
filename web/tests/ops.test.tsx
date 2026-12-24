@@ -98,13 +98,6 @@ const INDEX_STATUS = {
     is_fallback: false,
     detail: 'Qdrant · HNSW',
   },
-  graph: {
-    node_count: 420,
-    relationship_count: 1302,
-    entity_index_size: 420,
-    is_fallback: true,
-    detail: 'in-memory fallback',
-  },
   lexical: { corpus_size: 1000, document_count: 3, is_fallback: false, detail: 'BM25 · okapi' },
   relational: {
     dialect: 'postgresql',
@@ -118,12 +111,6 @@ const INDEX_STATUS = {
   },
   backends: {
     vector: { reachable: true, is_fallback: false, endpoint: 'qdrant:6333', detail: 'ok' },
-    graph: {
-      reachable: true,
-      is_fallback: true,
-      endpoint: 'neo4j:7687',
-      detail: 'fallback: in-memory',
-    },
     lexical: { reachable: true, is_fallback: false, endpoint: 'in-process', detail: 'ok' },
     relational: { reachable: true, is_fallback: false, endpoint: 'postgres:5432', detail: 'ok' },
   },
@@ -331,7 +318,7 @@ function defaultRoutes(overrides: Record<string, Route> = {}): Route {
       return {
         status: 'ok',
         duration_ms: 1840,
-        rebuilt: { vector: { ok: true }, graph: { ok: true }, lexical: { ok: true } },
+        rebuilt: { vector: { ok: true }, lexical: { ok: true } },
       };
     }
     if (clean === '/v1/review/items' && method === 'GET') return REVIEW_ITEMS;
@@ -383,13 +370,12 @@ describe('telemetry normalizers', () => {
 
     const ready = normalizeReadiness({
       status: 'ready',
-      checks: { vector: true, graph: false },
+      checks: { vector: true },
     });
-    expect(ready.ready).toBe(false);
-    expect(ready.tone).toBe('warn');
+    expect(ready.ready).toBe(true);
+    expect(ready.tone).toBe('ok');
     expect(ready.checks).toEqual([
       { name: 'vector', ok: true },
-      { name: 'graph', ok: false },
     ]);
 
     expect(normalizeReadiness({ ready: true }).ready).toBe(true);
@@ -397,18 +383,14 @@ describe('telemetry normalizers', () => {
     expect(normalizeHealth(null).status).toBe('unknown');
 
     // Graph state travels with readiness: disabled is not an outage, degraded is.
-    const graphDisabled = normalizeReadiness({ ready: true, graph: 'disabled' });
-    expect(graphDisabled.graph).toBe('disabled');
-    expect(graphDisabled.tone).toBe('ok');
-    expect(normalizeReadiness({ ready: true, graph: 'degraded' }).tone).toBe('warn');
-    expect(normalizeReadiness({ ready: true, graph: 'fallback' }).tone).toBe('warn');
+    expect(normalizeReadiness({ ready: true }).tone).toBe('ok');
+    expect(normalizeReadiness({ ready: false }).tone).toBe('warn');
   });
 
   it('fills an index snapshot from a partial payload', () => {
     const status = normalizeIndexStatus(INDEX_STATUS);
     expect(status?.vector.total_points).toBe(1420);
     expect(status?.relational.total_rows).toBe(1003);
-    expect(status?.graph.is_fallback).toBe(true);
 
     const partial = normalizeIndexStatus({ vector: { total_points: '900', dimension: 768 } });
     expect(partial?.vector.total_points).toBe(900);
@@ -432,7 +414,6 @@ describe('telemetry normalizers', () => {
     if (!status) return;
 
     expect(backendReachability(status, 'vector')).toEqual({ label: 'Online', tone: 'ok' });
-    expect(backendReachability(status, 'graph')).toEqual({ label: 'Fallback', tone: 'warn' });
     expect(backendReachability(null, 'vector')).toEqual({ label: 'Unknown', tone: 'neutral' });
 
     const offline = normalizeIndexStatus({
@@ -446,41 +427,10 @@ describe('telemetry normalizers', () => {
       label: 'Offline',
       tone: 'fail',
     });
-    expect(onlineCount(offline)).toEqual({
-      online: 2,
-      fallback: 1,
-      offline: 1,
-      disabled: 0,
-      degraded: 0,
-    });
-    expect(onlineCount(status)).toEqual({
-      online: 3,
-      fallback: 1,
-      offline: 0,
-      disabled: 0,
-      degraded: 0,
-    });
+    expect(onlineCount(offline)).toEqual({ online: 2, total: 3 });
+    expect(onlineCount(status)).toEqual({ online: 3, total: 3 });
 
-    // A graph that was never requested is disabled, not offline.
-    expect(backendReachability(status, 'graph', 'disabled')).toEqual({
-      label: 'Disabled',
-      tone: 'neutral',
-    });
-    expect(backendReachability(status, 'graph', 'degraded')).toEqual({
-      label: 'Degraded',
-      tone: 'fail',
-    });
-    expect(backendReachability(status, 'graph', 'fallback')).toEqual({
-      label: 'Fallback',
-      tone: 'warn',
-    });
-    expect(onlineCount(status, 'disabled')).toMatchObject({
-      online: 3,
-      fallback: 0,
-      offline: 0,
-      disabled: 1,
-    });
-  });
+  });;
 
   it('normalizes the additive storage layout', () => {
     const status = normalizeIndexStatus({
@@ -534,14 +484,13 @@ describe('telemetry normalizers', () => {
       {
         status: 'ok',
         duration_ms: 1840,
-        rebuilt: { vector: { ok: true }, graph: { ok: true }, lexical: { ok: false } },
+        rebuilt: { vector: { ok: true }, lexical: { ok: false } },
       },
       999,
     );
     expect(ok.durationMs).toBe(1840);
     expect(ok.stores).toEqual([
       { name: 'vector', ok: true },
-      { name: 'graph', ok: true },
       { name: 'lexical', ok: false },
     ]);
     expect(ok.ok).toBe(false);
@@ -658,20 +607,16 @@ describe('ops static rendering', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('IndexTelemetryPanel', () => {
-  it('renders health, four store cards, reachability and the fallback warning', async () => {
+  it('renders health, store cards, and reachability', async () => {
     mount(<IndexTelemetryPanel />);
     await waitFor(() => document.body.textContent?.includes('1,420') === true, 'index cards');
 
     const text = document.body.textContent ?? '';
-    expect(text).toContain('3/4');
+    expect(text).toContain('3/3');
     expect(text).toContain('online');
-    expect(text).toContain('1 fallback');
     expect(text).toContain('Qdrant');
-    expect(text).toContain('Neo4j');
     expect(text).toContain('BM25');
     expect(text).toContain('postgresql');
-    expect(text).toContain('fallback store');
-    expect(text).toContain('relationships');
     expect(text).toContain('checked');
 
     // Health strip reached both probes.
@@ -746,7 +691,7 @@ describe('IndexTelemetryPanel', () => {
                 resolve({
                   status: 'ok',
                   duration_ms: 1640,
-                  rebuilt: { vector: { ok: true }, graph: { ok: true }, lexical: { ok: true } },
+                  rebuilt: { vector: { ok: true }, lexical: { ok: true } },
                 }),
               60,
             );
@@ -764,7 +709,7 @@ describe('IndexTelemetryPanel', () => {
     console.log('DEBUG calls:', harness.calls.map((c) => `${c.path}:${c.init?.method ?? 'GET'}`).join(', '));
     await waitFor(() => document.body.textContent?.includes('Rebuilt vector') === true, 'rebuild result');
     const text = document.body.textContent ?? '';
-    expect(text).toContain('Rebuilt vector · graph · lexical');
+    expect(text).toContain('Rebuilt vector · lexical');
     expect(text).toContain('1.6 s');
     expect(text).toContain('vector');
     expect(findButton('Rebuild index').disabled).toBe(false);
@@ -843,25 +788,6 @@ describe('IndexTelemetryPanel', () => {
     expect(text).toContain('originals');
   });
 
-  it('renders a disabled graph as disabled, not offline', async () => {
-    harness.handle(
-      defaultRoutes({
-        '/health/ready': () => ({
-          status: 'ready',
-          ready: true,
-          graph: 'disabled',
-          checks: { vector: true },
-        }),
-      }),
-    );
-
-    mount(<IndexTelemetryPanel />);
-    await waitFor(() => document.body.textContent?.includes('1 disabled') === true, 'disabled tally');
-
-    const text = document.body.textContent ?? '';
-    expect(text).toContain('ready · graph disabled');
-    expect(text).not.toContain('offline');
-  });
 
   it('degrades readiness when a required store is really offline', async () => {
     harness.handle(
@@ -892,7 +818,7 @@ describe('IndexTelemetryPanel', () => {
       () => document.body.textContent?.includes('1 store offline') === true,
       'degraded readiness',
     );
-    expect(document.body.textContent).toContain('1 offline');
+    expect(document.body.textContent).toContain('1 store offline');
   });
 
   it('shows a retry banner when the index snapshot is unavailable', async () => {
@@ -1132,29 +1058,20 @@ describe('ReviewQueuePanel', () => {
     );
   });
 
-  it('banners disabled graph extraction and keeps a single download action at zero items', async () => {
-    harness.handle(
-      defaultRoutes({
-        '/v1/review/items': () => [],
-        '/health/ready': () => ({ ready: true, graph: 'disabled' }),
-      }),
-    );
+  it('shows an empty review queue message and keeps a single download action at zero items', async () => {
+    harness.handle((path) => {
+      if (path === '/v1/review/items') return { items: [] };
+      return {};
+    });
 
     mount(<ReviewQueuePanel />);
-    await waitFor(
-      () => document.body.textContent?.includes('Graph extraction disabled') === true,
-      'graph-disabled banner',
-    );
 
-    expect(document.body.textContent).toContain('No extractions to review');
-    expect(document.body.textContent).not.toContain(
-      'Low-confidence extractions will appear here as new',
-    );
-    const downloads = [...document.body.querySelectorAll('button')].filter((button) =>
-      button.textContent?.includes('Download'),
-    );
-    expect(downloads).toHaveLength(1);
-    expect(downloads[0]?.textContent).toContain('Download Golden JSON');
+    await waitFor(() => document.body.textContent?.includes('Review queue is clear') === true, 'empty review queue');
+    expect(document.body.textContent).toContain('Flagged or low-confidence RAG responses will appear here for review.');
+
+    const downloadButtons = Array.from(document.body.querySelectorAll('button'))
+      .filter((button) => button.textContent?.includes('Download Golden JSON'));
+    expect(downloadButtons).toHaveLength(1);
   });
 
   it('surfaces a queue failure with a retry', async () => {

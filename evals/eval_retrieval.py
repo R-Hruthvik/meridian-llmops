@@ -16,7 +16,6 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.retrieval_check import build_engine
-from services.ingestion.graph_store import KnowledgeGraphStore
 from services.rag_engine.generation.sufficiency import has_sufficient_context
 
 
@@ -157,106 +156,6 @@ def evaluate(
     }
 
 
-def evaluate_graph_ab(
-    retriever: Any,
-    graph_store: KnowledgeGraphStore,
-    cases: list[dict[str, Any]],
-    top_k: int = 5,
-    tenant_id: str = "eval",
-) -> dict[str, Any]:
-    """Compare retrieved hop-source coverage with provenance-grounded graph paths."""
-    if top_k < 1:
-        raise ValueError("top_k must be positive")
-    rows = []
-    chunks_by_source: dict[str, set[str]] = defaultdict(set)
-    for chunk in retriever.bm25_index.chunks:
-        source = chunk.metadata.get("filename") or chunk.metadata.get("source")
-        if source:
-            chunks_by_source[Path(str(source)).name].add(chunk.id)
-
-    def expected_chunk_ids(hop: dict[str, Any]) -> set[str]:
-        if "chunk_id" in hop:
-            return {hop["chunk_id"]}
-        return chunks_by_source.get(Path(hop["source_doc"]).name, set())
-
-    for case in cases:
-        hops = case.get("expected_hops", [])
-        if not hops:
-            continue
-        ranked = retriever.retrieve(case["question"], top_k=top_k, tenant_id=tenant_id).chunks[
-            :top_k
-        ]
-        retrieved_ids = {item.chunk.id for item in ranked}
-        hop_chunk_ids = [expected_chunk_ids(hop) for hop in hops]
-        baseline_hops = sum(bool(source_ids & retrieved_ids) for source_ids in hop_chunk_ids)
-        graph_hops = 0
-        for hop, source_ids in zip(hops, hop_chunk_ids, strict=True):
-            found = any(
-                relation.source_entity == hop["source_entity"]
-                and relation.relation_type == hop["relation_type"]
-                and relation.target_entity == hop["target_entity"]
-                and bool(source_ids & set(relation.chunk_ids))
-                for relation in graph_store.query_neighborhood(
-                    hop["source_entity"], tenant_id=tenant_id
-                )
-            )
-            graph_hops += int(found and bool(source_ids & retrieved_ids))
-        rows.append(
-            {
-                "id": case["id"],
-                "hops": len(hops),
-                "baseline_hop_recall": baseline_hops / len(hops),
-                "graph_grounded_hop_recall": graph_hops / len(hops),
-                "baseline_complete_path": baseline_hops == len(hops),
-                "graph_complete_path": graph_hops == len(hops),
-            }
-        )
-
-    case_count = len(rows)
-    if not case_count:
-        raise ValueError("graph evaluation requires cases with expected_hops")
-    total_hops = sum(row["hops"] for row in rows)
-    baseline_found = sum(row["baseline_hop_recall"] * row["hops"] for row in rows)
-    graph_found = sum(row["graph_grounded_hop_recall"] * row["hops"] for row in rows)
-    baseline_complete = sum(row["baseline_complete_path"] for row in rows)
-    graph_complete = sum(row["graph_complete_path"] for row in rows)
-    baseline_recall = baseline_found / total_hops
-    graph_recall = graph_found / total_hops
-    baseline_path_rate = baseline_complete / case_count
-    graph_path_rate = graph_complete / case_count
-    return {
-        "scope": "multi-hop retrieval evidence coverage; generated answer quality is not measured",
-        "cases": case_count,
-        "baseline": {
-            "hop_recall": baseline_recall,
-            "complete_path_rate": baseline_path_rate,
-        },
-        "graph_enabled": {
-            "grounded_hop_recall": graph_recall,
-            "complete_path_rate": graph_path_rate,
-        },
-        "delta": {
-            "hop_recall": graph_recall - baseline_recall,
-            "complete_path_rate": graph_path_rate - baseline_path_rate,
-        },
-        "case_results": rows,
-    }
-
-
-def _index_graph(retriever: Any, tenant_id: str) -> KnowledgeGraphStore:
-    graph_store = KnowledgeGraphStore(in_memory=True)
-    chunks_by_document: dict[str, list[Any]] = defaultdict(list)
-    for chunk in retriever.bm25_index.chunks:
-        chunks_by_document[chunk.document_id].append(chunk)
-    for document_id, chunks in chunks_by_document.items():
-        graph_store.extract_and_store(
-            document_id,
-            "\n".join(chunk.text for chunk in chunks),
-            tenant_id=tenant_id,
-            chunks=chunks,
-        )
-    return graph_store
-
 
 GATE_METRICS = ("hit@5", "mrr", "unanswerable_accuracy")
 
@@ -319,17 +218,13 @@ def main() -> int:
         "--summary",
         help="Append a markdown metrics summary to this path (e.g. $GITHUB_STEP_SUMMARY)",
     )
-    parser.add_argument(
-        "--graph", action="store_true", help="Run the multi-hop graph A/B evidence comparison"
-    )
     args = parser.parse_args()
 
     from packages.core.settings import get_settings
 
-    dataset_path = args.dataset or (
-        "evals/graph_golden_dataset.json" if args.graph else "evals/golden_dataset.json"
-    )
-    docs_path = args.docs or ("evals/graph_corpus" if args.graph else "sample_docs")
+    dataset_path = args.dataset or "evals/golden_dataset.json"
+    docs_path = args.docs or "sample_docs"
+
     cases = json.loads(Path(dataset_path).read_text(encoding="utf-8"))
     thresholds = json.loads(Path(args.thresholds).read_text(encoding="utf-8"))
     settings = get_settings()
@@ -349,25 +244,9 @@ def main() -> int:
             tenant_id=args.tenant,
             min_dense_score=settings.min_dense_score,
         )
-        if args.graph:
-            report["graph_ab"] = evaluate_graph_ab(
-                retriever,
-                _index_graph(retriever, args.tenant),
-                [case for case in cases if case.get("expected_hops")],
-                top_k=top_k,
-                tenant_id=args.tenant,
-            )
-
     report["thresholds"] = thresholds
-    if args.graph:
-        report["gate"] = "NOT_APPLICABLE"
-        report["gate_note"] = (
-            "The multi-hop graph set measures evidence coverage, not answer quality gates."
-        )
-        failures = []
-    else:
-        failures = gate_failures(report, thresholds)
-        report["gate"] = "FAIL" if failures else "PASS"
+    failures = gate_failures(report, thresholds)
+    report["gate"] = "FAIL" if failures else "PASS"
     report["gate_failures"] = failures
     rendered = json.dumps(report, indent=2)
     if args.report:

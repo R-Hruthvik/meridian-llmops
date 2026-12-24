@@ -17,12 +17,6 @@ os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./verified_rag.db"
 os.environ["RERANKER"] = "none"
 os.environ["RERANK_MODEL"] = "Xenova/ms-marco-MiniLM-L-6-v2"
 os.environ["VERIFY_MODE"] = "citations"
-# Live Neo4j integration is opt-in; only then keep the ambient password so it
-# can match the running container. Hermetic runs always get the CI value.
-if os.environ.get("MERIDIAN_RUN_NEO4J_INTEGRATION") == "1":
-    os.environ.setdefault("NEO4J_PASSWORD", "test-neo4j-password")
-else:
-    os.environ["NEO4J_PASSWORD"] = "test-neo4j-password"
 os.environ["APP_ENV"] = "testing"
 os.environ["ALLOW_PRIVATE_PROVIDER_URLS"] = "false"
 os.environ["API_KEY"] = ""
@@ -66,7 +60,6 @@ def app_test_embedder(monkeypatch, tmp_path):
     if default_app is not None:
         for attr in (
             "vector_store",
-            "graph_store",
             "ingestion_pipeline",
             "tracer",
             "retriever",
@@ -102,11 +95,9 @@ def app_test_embedder(monkeypatch, tmp_path):
             "agent_graph",
             app_module.build_rag_agent_graph(
                 retriever=app_module.retriever,
-                graph_store=app_module.graph_store,
                 llm_client=llm,
                 llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
                 min_dense_score=settings.min_dense_score,
-                graph_enabled=settings.graph_enabled,
                 debug_log_prompts=settings.debug_log_prompts,
             ),
         )
