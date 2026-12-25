@@ -1,9 +1,13 @@
 """End-to-end /v1/query coverage driven by the golden question set."""
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("configured_test_provider")
+
+
 import json
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from services.rag_engine import app as app_module

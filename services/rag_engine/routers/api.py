@@ -29,7 +29,12 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from qdrant_client import QdrantClient
 
-from packages.core.errors import IndexReadError, IndexWriteError, ProviderError
+from packages.core.errors import (
+    IndexReadError,
+    IndexWriteError,
+    ProviderError,
+    ProviderNotConfiguredError,
+)
 from packages.core.settings import get_settings as _core_get_settings
 from packages.core.settings import validate_production as _validate_production
 from services.gateway.auth import validate_auth_configuration
@@ -204,11 +209,16 @@ async def handle_index_error(
 
 
 async def handle_provider_error(request: Request, error: ProviderError) -> JSONResponse:
+    code = (
+        "provider_not_configured"
+        if isinstance(error, ProviderNotConfiguredError)
+        else "provider_error"
+    )
     return JSONResponse(
         status_code=error.status,
         content={
             "error": {
-                "code": "provider_error",
+                "code": code,
                 "message": error.message,
                 "provider_message": error.provider_message,
             }

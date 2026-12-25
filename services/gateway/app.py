@@ -5,10 +5,11 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from packages.core.config import get_settings, validate_production
-from packages.core.errors import ProviderError
+from packages.core.errors import ProviderError, ProviderNotConfiguredError
 from packages.core.models import GuardrailResult
 from services.gateway.auth import validate_auth_configuration, verify_api_key
 from services.gateway.client import LiteLLMClient
@@ -136,8 +137,20 @@ async def chat_completions(
             model=req.model,
             temperature=req.temperature,
             max_tokens=req.max_tokens,
+            provider=get_settings().provider,
         )
     except ProviderError as e:
+        if isinstance(e, ProviderNotConfiguredError):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "code": "provider_not_configured",
+                        "message": e.message,
+                        "detail": e.message,
+                    }
+                },
+            )
         raise HTTPException(
             status_code=e.status,
             detail=f"LLM provider error: {e.message}",

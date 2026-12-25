@@ -48,7 +48,15 @@ def test_index_status_reports_every_section_when_backends_are_down(client):
     assert response.status_code == 200
     body = response.json()
 
-    assert set(body) == {"vector", "lexical", "relational", "backends", "storage"}
+    assert set(body) == {
+        "vector",
+        "lexical",
+        "relational",
+        "backends",
+        "storage",
+        "llm_configured",
+    }
+    assert isinstance(body["llm_configured"], bool)
     for section in ("vector", "lexical", "relational"):
         assert isinstance(body[section], dict), f"{section} section missing"
 

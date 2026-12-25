@@ -10,6 +10,10 @@
 """
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("configured_test_provider")
+
+
 from fastapi.testclient import TestClient
 
 from packages.core.models import Chunk

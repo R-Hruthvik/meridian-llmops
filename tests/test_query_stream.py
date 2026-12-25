@@ -1,9 +1,13 @@
 """Server-Sent Events contract for the streaming query endpoint."""
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("configured_test_provider")
+
+
 import asyncio
 import json
 
-import pytest
 from fastapi.testclient import TestClient
 
 from packages.core.errors import ProviderError

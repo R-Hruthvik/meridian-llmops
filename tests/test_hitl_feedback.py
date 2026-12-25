@@ -1,9 +1,13 @@
 """Issue #67: connect HITL review corrections to golden export and retrieval scoring."""
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("configured_test_provider")
+
+
 import json
 from pathlib import Path
 
-import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 

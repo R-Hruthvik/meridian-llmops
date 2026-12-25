@@ -18,6 +18,7 @@ from services.ingestion.storage import get_default_storage_root
 from services.rag_engine.deps import require_admin, require_user
 from services.rag_engine.index_inspector import build_index_status
 from services.rag_engine.routers._state import (
+    _is_llm_configured,
     ingestion_pipeline_ref,
     retriever_ref,
     tracer_ref,
@@ -158,6 +159,7 @@ async def get_index_status(tenant_id: str = Depends(require_admin)):
             retriever=retriever,
             db=db,
         )
+    status.llm_configured = _is_llm_configured()
     return OpsIndexStatus(**status.model_dump(), storage=_storage_layout())
 
 

@@ -307,10 +307,6 @@ class QueryResponse(BaseModel):
         default_factory=ServingProvenance,
         description="Explicit serving provenance; the authoritative signal for issue #35",
     )
-    preview_mode: str | None = Field(
-        None,
-        description="UI preview mode hint; e.g. extractive_mock for offline mock provider",
-    )
     answer_status: str = Field("answered", description="answered or insufficient_context")
     verification: VerificationSummary = Field(default_factory=VerificationSummary)
     debug: dict[str, Any] = Field(default_factory=dict)
@@ -406,6 +402,10 @@ class IndexStatusResponse(BaseModel):
     backends: dict[str, BackendHealth] = Field(
         default_factory=dict,
         description="Per-subsystem reachability for Online/Degraded/Offline rendering",
+    )
+    llm_configured: bool = Field(
+        False,
+        description="Whether a real LLM provider and credentials are configured; never affects backend health",
     )
 
 

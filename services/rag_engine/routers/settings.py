@@ -17,13 +17,14 @@ from pydantic import BaseModel, Field
 
 from packages.core.errors import ProviderError
 from packages.core.models import UpdateLLMSettingsRequest
-from services.gateway.client import MOCK_MODEL, LiteLLMClient
+from services.gateway.client import LiteLLMClient
 from services.gateway.safe_http import (
     PinnedAsyncHTTPTransport as _PinnedAsyncHTTPTransport,
 )
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from services.rag_engine.deps import require_admin
 from services.rag_engine.routers._state import (
+    LEGACY_PROVIDER_REMOVED_MESSAGE,
     _active_services,
     _is_masked,
     _merge_preserving_saved,
@@ -32,8 +33,10 @@ from services.rag_engine.routers._state import (
     _save_persisted_settings,
     _settings,
     _settings_lock,
+    get_legacy_provider_removed,
     llm_client_ref,
     masked_llm_view,
+    normalize_legacy_provider,
     retriever_ref,
     runtime_llm_settings_ref,
     tracer_ref,
@@ -58,7 +61,6 @@ _SUPPORTED_PROVIDERS = {
     "custom",
     "openai_compatible",
     "litellm",
-    "mock",
 }
 
 
@@ -110,9 +112,9 @@ def _provider_reachability(
         litellm_reachable = litellm_entry["reachable"]
 
     provider = str(resolved.get("provider") or "").lower()
-    if provider == "mock":
-        active_reachable: bool | None = True
-        active_status = "mock"
+    if not provider:
+        active_reachable: bool | None = None
+        active_status = "not_configured"
     elif provider == "litellm":
         active_reachable = litellm_reachable
         active_status = (
@@ -175,15 +177,20 @@ async def get_llm_settings(request: Request, tenant_id: str = Depends(require_ad
     )
     # Return all settings EXCEPT api keys - never expose any key information
     active_provider = str(resolved.get("provider") or "").lower()
-    display_base_url = None if active_provider == "mock" else _sanitize_url(resolved.get("base_url"))
-    display_model = "deterministic-mock-v1" if active_provider == "mock" else resolved["model"]
-    display_custom_base_url = None if active_provider == "mock" else _sanitize_url(
-        _runtime_llm_settings.get("custom_base_url")
+    configured = active_provider != ""
+    display_base_url = _sanitize_url(resolved.get("base_url")) if configured else None
+    display_model = resolved.get("model") if configured else None
+    display_custom_base_url = (
+        _sanitize_url(_runtime_llm_settings.get("custom_base_url")) if configured else None
     )
+    legacy_removed = get_legacy_provider_removed()
 
     safe_settings = {
-        "active_provider": active_provider,
+        "active_provider": active_provider or None,
         "default_model": display_model,
+        "configured": configured,
+        "llm_config_warning": LEGACY_PROVIDER_REMOVED_MESSAGE if legacy_removed else None,
+        "legacy_provider_removed": legacy_removed,
         "base_url": display_base_url,
         "litellm_base_url": _sanitize_url(_runtime_llm_settings.get("litellm_base_url")),
         "custom_base_url": display_custom_base_url,
@@ -208,7 +215,7 @@ async def get_llm_settings(request: Request, tenant_id: str = Depends(require_ad
 async def get_providers_status(tenant_id: str = Depends(require_admin)):
     """Returns status and details for all configured and supported LLM providers."""
     active_config = _resolve_active_llm_config_with_secrets()
-    active = active_config["provider"].lower()
+    active = str(active_config.get("provider") or "").lower()
     provider_configured = {
         name: bool(
             getattr(_settings, f"{name}_api_key")
@@ -356,6 +363,7 @@ async def update_llm_settings(
     submitted_model = updates.pop("model", None)
 
     async with _settings_lock:
+        normalize_legacy_provider()
         if submitted_provider is not None:
             candidate = str(submitted_provider).lower()
             if candidate not in _SUPPORTED_PROVIDERS:
@@ -457,12 +465,17 @@ async def test_and_fetch_models(
     is_success = False
 
     provider = req.provider.lower()
+    if provider not in _SUPPORTED_PROVIDERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported provider: {provider}. Configure a real LLM provider.",
+        )
     api_key = req.api_key or ""
     base_url = req.base_url or ""
     org_id = req.organization_id or ""
     proj_id = req.project_id or ""
 
-    if not api_key and provider not in ["ollama", "mock"]:
+    if not api_key and provider != "ollama":
         return {
             "status": "error",
             "success": False,
@@ -480,11 +493,7 @@ async def test_and_fetch_models(
             trust_env=False,
             transport=transport,
         ) as client:
-            if provider == "mock":
-                models = [MOCK_MODEL]
-                status_msg = "Mock provider is always available offline; no network call needed."
-                is_success = True
-            elif provider == "openai":
+            if provider == "openai":
                 url = (
                     base_url.rstrip("/") if base_url else "https://api.openai.com/v1"
                 ) + "/models"
