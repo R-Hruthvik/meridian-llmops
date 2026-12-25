@@ -28,6 +28,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import { createPortal } from 'react-dom';
 
 import { StatusBadge, type StatusTone } from '../../components/shell/StatusBadge';
+import { useBodyScrollLock, useCloseOnNavigate, useModalA11y } from '../../components/ui/SideDrawer';
 import { ApiError, apiFetch } from '../../core/api';
 import { DRAWER_SLIDE, SCRIM_FADE, SPRING_GENTLE, SPRING_SNAPPY } from '../../core/motion';
 import type { GuardrailResult, SearchResult, VerificationSummary } from '../../core/types';
@@ -100,6 +101,33 @@ export function rrfCeiling(rrfK: number | null | undefined): number {
   return 2 / (k + 1);
 }
 
+/** Display-only cleanup for headings/metadata that may contain leaked Markdown/HTML. */
+export function sanitizeHeading(value: string): string {
+  if (!value) return value;
+  return value
+    .replace(/\s*\[¶\]\((https?:[^\s)]+)\)\s*/gi, ' ')
+    .replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, '$1')
+    .replace(/\\([.()\[\]{}*_`#>!|-])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatRankLabel(key: string): string {
+  const rank = key.match(/^(dense|bm25|sparse|hybrid|rerank)_rank$/i);
+  if (rank) {
+    const name = rank[1].toLowerCase();
+    const pretty = name === 'bm25' ? 'BM25' : name.charAt(0).toUpperCase() + name.slice(1);
+    return `${pretty} rank`;
+  }
+  return key.replace(/_/g, ' ');
+}
+
+function formatScoreValue(key: string, value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return String(value);
+  if (/_rank$/i.test(key)) return `#${Math.round(value)}`;
+  return value.toFixed(3);
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -140,23 +168,48 @@ function HighlightedText({ text, query }: { text: string; query: string }): Reac
 /* Small primitives                                                           */
 /* -------------------------------------------------------------------------- */
 
-function ScoreBar({ score, ceiling }: { score: number; ceiling?: number }) {
+function ScoreBar({
+  score,
+  ceiling,
+  muted = false,
+  label = 'RRF',
+}: {
+  score: number;
+  ceiling?: number;
+  muted?: boolean;
+  label?: string;
+}) {
   const percent =
     ceiling !== undefined && ceiling > 0 && Number.isFinite(score)
       ? Math.max(0, Math.min(100, Math.round((score / ceiling) * 100)))
       : scorePercent(score);
+  const showMax = ceiling !== undefined && ceiling > 0 && Number.isFinite(ceiling);
   return (
     <div className="flex items-center gap-2">
-      <div className="h-1 flex-1 overflow-hidden rounded-full bg-subtle">
+      <div
+        className={cx(
+          'h-1.5 flex-1 overflow-hidden rounded-full',
+          muted ? 'bg-ink/10 dark:bg-white/10' : 'bg-subtle dark:bg-white/10',
+        )}
+      >
         <motion.div
-          className="h-full rounded-full bg-gradient-to-r from-accent/70 to-accent"
+          className={cx(
+            'h-full rounded-full',
+            muted ? 'bg-ink/35 dark:bg-white/30' : 'bg-gradient-to-r from-accent/70 to-accent',
+          )}
           initial={{ width: 0 }}
           animate={{ width: `${percent}%` }}
           transition={SPRING_GENTLE}
         />
       </div>
-      <span className="tabular w-10 shrink-0 text-right text-[10px] text-ink-muted">
-        {score.toFixed(3)}
+      <span
+        className={cx(
+          'tabular shrink-0 text-right text-[10px]',
+          muted ? 'text-ink-faint' : 'text-ink-muted',
+        )}
+        title={showMax ? `${label} ${score.toFixed(3)} / ${ceiling.toFixed(3)} max` : score.toFixed(3)}
+      >
+        {showMax ? `${label.toLowerCase()} ${score.toFixed(3)} / ${ceiling.toFixed(3)} max` : score.toFixed(3)}
       </span>
     </div>
   );
@@ -183,12 +236,18 @@ function IssueList({ title, items }: { title: string; items: string[] }) {
 /* Verification panel                                                         */
 /* -------------------------------------------------------------------------- */
 
-function VerificationPanel({ verification }: { verification: VerificationSummary | null }) {
+function VerificationPanel({
+  verification,
+  refusalLike = false,
+}: {
+  verification: VerificationSummary | null;
+  refusalLike?: boolean;
+}) {
   if (!verification) {
     return (
       <div className="rounded-md border border-hairline bg-subtle/50 px-3 py-2.5">
         <p className="text-[11.5px] text-ink-muted">
-          No verification payload for this turn — citations were not judged.
+          Not verified · {refusalLike ? 'skipped on refusal' : 'verification skipped'}.
         </p>
       </div>
     );
@@ -200,6 +259,17 @@ function VerificationPanel({ verification }: { verification: VerificationSummary
     verification.numeric_mismatches.length +
     verification.unsupported_claims.length +
     verification.contradictions.length;
+  const unchecked = verification.status === 'unchecked' || verification.scope === 'unchecked';
+
+  if (unchecked) {
+    return (
+      <div className="rounded-md border border-hairline bg-subtle/50 px-3 py-2.5">
+        <p className="text-[11.5px] text-ink-muted">
+          Not verified · {refusalLike ? 'skipped on refusal' : 'verification skipped'}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-md border border-hairline bg-subtle/50 px-3 py-2.5">
@@ -212,9 +282,7 @@ function VerificationPanel({ verification }: { verification: VerificationSummary
         <span className="font-mono text-[10px] text-ink-faint">
           scope · {verification.scope.replace(/_/g, ' ')}
         </span>
-        {verification.status === 'unchecked' || verification.scope === 'unchecked' ? (
-          <span className="ml-auto text-[10px] font-medium text-ink-faint">not checked</span>
-        ) : issues === 0 ? (
+        {issues === 0 ? (
           <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-ok-ink">
             <Check className="h-3 w-3" strokeWidth={2.6} />
             no issues
@@ -266,10 +334,12 @@ interface ChunkCardProps {
   flagged?: boolean;
   /** Effective RRF constant for this result set; defaults to 60. */
   rrfK?: number | null;
+  /** Muted rendering for uncited/refusal chunks (de-emphasize relevance). */
+  muted?: boolean;
 }
 
-/** Scores worth surfacing first: the fused result, then each retrieval stage. */
-const SCORE_ORDER = ['final', 'dense', 'bm25', 'rrf', 'rerank'] as const;
+/** Scores worth surfacing first: fused/stage scores, then ranks. */
+const SCORE_ORDER = ['final', 'dense', 'bm25', 'rerank', 'dense_rank', 'bm25_rank', 'rrf'] as const;
 
 function ChunkCard({
   result,
@@ -278,6 +348,7 @@ function ChunkCard({
   highlighted = false,
   flagged = false,
   rrfK = null,
+  muted = false,
 }: ChunkCardProps) {
   const [expanded, setExpanded] = useState(false);
   const rank = result.rank ?? index + 1;
@@ -289,10 +360,17 @@ function ChunkCard({
     };
     return Object.entries(result.scores)
       // Absent/null stage scores (e.g. no rerank run) render no chip at all.
-      .filter(([, value]) => value !== null && value !== undefined && value !== '')
+      .filter(([key, value]) => key !== 'rrf' && value !== null && value !== undefined && value !== '')
       .sort(([left], [right]) => order(left) - order(right))
-      .slice(0, 5);
+      .slice(0, 6);
   }, [result.scores]);
+
+  const heading = sanitizeHeading(result.heading_path);
+  const ceiling = rrfCeiling(rrfK);
+  const rrfScore =
+    typeof result.scores?.rrf === 'number' && Number.isFinite(result.scores.rrf)
+      ? (result.scores.rrf as number)
+      : result.score;
 
   return (
     <article
@@ -302,6 +380,7 @@ function ChunkCard({
         highlighted
           ? 'border-accent/50 ring-1 ring-accent/25'
           : 'border-hairline hover:border-accent/25',
+        muted && !highlighted && 'opacity-[0.92]',
       )}
     >
       {highlighted ? (
@@ -322,7 +401,7 @@ function ChunkCard({
             <span className="block truncate font-mono text-[10px] text-ink-faint">
               {result.filename}
               {result.page_start !== null ? ` · p.${result.page_start}` : ''}
-              {result.heading_path ? ` · ${result.heading_path}` : ''}
+              {heading ? ` · ${heading}` : ''}
             </span>
           </span>
         </div>
@@ -337,15 +416,6 @@ function ChunkCard({
         </div>
       </div>
 
-      <div className="mt-2">
-        <ScoreBar
-          score={result.score}
-          ceiling={
-            result.retrieval_method.toLowerCase() === 'rrf' ? rrfCeiling(rrfK) : undefined
-          }
-        />
-      </div>
-
       <p
         className={cx(
           'mt-2 text-[12px] leading-[1.6] text-ink-muted',
@@ -355,11 +425,29 @@ function ChunkCard({
         <HighlightedText text={result.text} query={query} />
       </p>
 
+      {scoreEntries.length > 0 ? (
+        <div className="mt-2 flex flex-wrap gap-1 border-t border-hairline pt-2">
+          {scoreEntries.map(([key, value]) => (
+            <span
+              key={key}
+              className="rounded-[5px] border border-hairline/70 bg-subtle/80 px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted dark:bg-white/[0.04]"
+            >
+              <span className="text-ink-faint">{formatRankLabel(key)}</span>{' '}
+              <span className="font-semibold text-ink-muted">{formatScoreValue(key, value)}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="mt-2">
+        <ScoreBar score={rrfScore} ceiling={ceiling} muted={muted} label="RRF" />
+      </div>
+
       {isLong ? (
         <button
           type="button"
           onClick={() => setExpanded((current) => !current)}
-          className="mt-1 inline-flex items-center gap-1 text-[10.5px] font-medium text-accent hover:underline"
+          className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] font-medium text-accent hover:underline"
         >
           <ChevronDown
             className={cx('h-3 w-3 transition-transform', expanded && 'rotate-180')}
@@ -369,33 +457,9 @@ function ChunkCard({
         </button>
       ) : null}
 
-      {scoreEntries.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-1 border-t border-hairline pt-2">
-          {scoreEntries.map(([key, value]) =>
-            key === 'rrf' && typeof value === 'number' ? (
-              <span key={key} className="flex w-full items-center gap-2">
-                <span className="shrink-0 font-mono text-[9.5px] text-ink-faint">rrf</span>
-                <span className="min-w-0 flex-1">
-                  <ScoreBar score={value} ceiling={rrfCeiling(rrfK)} />
-                </span>
-              </span>
-            ) : (
-              <span
-                key={key}
-                className="rounded-[5px] bg-subtle px-1.5 py-[1px] font-mono text-[9.5px] text-ink-muted"
-              >
-                {key} {typeof value === 'number' ? value.toFixed(3) : String(value)}
-              </span>
-            ),
-          )}
-        </div>
-      ) : null}
-
       <div className="mt-1.5 flex items-center gap-1 font-mono text-[9.5px] text-ink-faint">
         <Hash className="h-2.5 w-2.5" strokeWidth={2.4} />
-        <span className="truncate">{result.chunk_id}</span>
-        <span className="opacity-40">·</span>
-        <span className="truncate">{result.document_id}</span>
+        <span className="truncate" title={result.chunk_id}>{result.chunk_id}</span>
       </div>
     </article>
   );
@@ -442,7 +506,10 @@ function CitedEvidenceTab({
       ),
     [citedIndices, sources],
   );
-  const renderRows = (rows: Array<{ source: SearchResult; index: number }>) =>
+  const verificationUnchecked =
+    !verification || verification.status === 'unchecked' || verification.scope === 'unchecked';
+  const refusalLike = verificationUnchecked && cited.length === 0;
+  const renderRows = (rows: Array<{ source: SearchResult; index: number }>, muted = false) =>
     rows.map(({ source, index }) => (
       <div
         key={`${source.chunk_id}-${index}`}
@@ -457,6 +524,7 @@ function CitedEvidenceTab({
           query={query}
           highlighted={source.chunk_id === highlightedChunkId}
           flagged={flaggedChunkIds.includes(source.chunk_id)}
+          muted={muted}
         />
       </div>
     ));
@@ -475,7 +543,7 @@ function CitedEvidenceTab({
 
   return (
     <div className="flex flex-col gap-3">
-      <VerificationPanel verification={verification} />
+      <VerificationPanel verification={verification} refusalLike={refusalLike} />
 
       {sources.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-hairline px-4 py-10 text-center">
@@ -496,10 +564,10 @@ function CitedEvidenceTab({
               </span>
             </p>
             {cited.length > 0 ? (
-              renderRows(cited)
+              renderRows(cited, refusalLike)
             ) : (
               <p className="rounded-md border border-dashed border-hairline px-3 py-4 text-center text-[11px] leading-relaxed text-ink-muted">
-                No citation markers in this answer yet. Retrieved chunks are listed below.
+                No citation markers in this response. Retrieved chunks are listed below.
               </p>
             )}
           </section>
@@ -519,7 +587,7 @@ function CitedEvidenceTab({
                   {retrievedOnly.length}
                 </span>
               </summary>
-              <div className="mt-2 flex flex-col gap-2">{renderRows(retrievedOnly)}</div>
+              <div className="mt-2 flex flex-col gap-2">{renderRows(retrievedOnly, true)}</div>
             </details>
           ) : null}
         </div>
@@ -1102,44 +1170,23 @@ export function EvidenceLens({
   sampleText = '',
 }: EvidenceLensProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
 
   /**
    * Portals cannot be server rendered, so mount ours only after hydration.
    * Stays true after the first open so the exit spring can still play.
    */
-  const [clientReady, setClientReady] = useState(false);
+  const [clientReady] = useState(() => typeof document !== 'undefined');
   const [everOpened, setEverOpened] = useState(open);
 
-  useEffect(() => {
-    setClientReady(true);
-  }, []);
 
   useEffect(() => {
     if (open) setEverOpened(true);
   }, [open]);
 
-  /* Escape to close + scroll lock behind the lens */
-  useEffect(() => {
-    if (!open) return undefined;
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', onKeyDown);
-    const focusTimer = window.setTimeout(() => closeRef.current?.focus(), 60);
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', onKeyDown);
-      window.clearTimeout(focusTimer);
-    };
-  }, [open, onClose]);
+  useBodyScrollLock(open);
+  useModalA11y({ open, onClose, containerRef: dialogRef, initialFocusRef: closeRef });
+  useCloseOnNavigate(open, onClose);
 
   const activeTab = TABS.find((entry) => entry.id === tab) ?? TABS[0];
 
@@ -1163,6 +1210,8 @@ export function EvidenceLens({
           />
 
           <motion.aside
+            ref={dialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Evidence lens"
@@ -1171,7 +1220,7 @@ export function EvidenceLens({
             animate="animate"
             exit="exit"
             transition={SPRING_GENTLE}
-            className="absolute inset-y-0 right-0 flex w-full max-w-[560px] flex-col border-l border-hairline bg-elevated/95 shadow-palette backdrop-blur-2xl"
+            className="drawer-panel absolute inset-y-0 right-0 flex w-[min(560px,100vw)] flex-col border-l border-hairline bg-elevated/95 shadow-palette backdrop-blur-2xl sm:w-[min(560px,92vw)]"
           >
             {/* header */}
             <header className="flex items-start justify-between gap-3 border-b border-hairline px-4 py-3">
@@ -1184,7 +1233,7 @@ export function EvidenceLens({
                 </h2>
                 {tab === 'cited' ? (
                   <p className="mt-0.5 truncate text-[11px] text-ink-muted">
-                    {plural(sources.length, 'chunk')} · {verificationLabel(verification)}
+                    {plural(sources.length, 'chunk')} · {verification && verification.status !== 'unchecked' ? verificationLabel(verification) : 'not verified'}
                   </p>
                 ) : null}
               </div>
@@ -1264,9 +1313,10 @@ export function EvidenceLens({
               <button
                 type="button"
                 onClick={onClose}
-                className="text-[10.5px] font-medium text-ink-muted transition-colors hover:text-ink"
+                aria-label="Close evidence lens (Esc)"
+                className="inline-flex items-center gap-1 rounded-[7px] border border-hairline bg-elevated px-2 py-1 text-[10.5px] font-medium text-ink-muted transition-colors hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
               >
-                Close (esc)
+                Close <span className="font-mono text-[9.5px] text-ink-faint">(esc)</span>
               </button>
             </footer>
           </motion.aside>
