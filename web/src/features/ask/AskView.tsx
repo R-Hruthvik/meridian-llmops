@@ -834,8 +834,14 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
             className="inline-flex items-center gap-1.5 rounded-pill border border-hairline bg-subtle/50 px-2.5 py-1 text-[10.5px] font-medium text-ink-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             aria-expanded={traceOpen}
           >
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-ok" aria-hidden="true" />
-            <span>Answer ready</span>
+            <span
+              className={cx(
+                'inline-block h-1.5 w-1.5 rounded-full',
+                refusalKind === 'refused' ? 'bg-fail' : refusalKind ? 'bg-warn' : 'bg-ok',
+              )}
+              aria-hidden="true"
+            />
+            <span>{refusalKind ? 'Search complete' : 'Answer ready'}</span>
             <span className="tabular text-ink-faint">{formatMs(latency ?? response?.execution_time_ms ?? 0)}</span>
             <span className="text-ink-faint">{traceOpen ? '▾' : '▸'}</span>
           </button>

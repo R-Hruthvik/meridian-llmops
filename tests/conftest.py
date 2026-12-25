@@ -1,7 +1,9 @@
 """Shared pytest fixtures and environment setup for Meridian LLMOps tests."""
 
+import asyncio
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 # Set test environment variables so Settings picks them up before any imports
@@ -13,7 +15,10 @@ os.environ["ADMIN_API_KEY"] = "meridian-test-admin-key-2026"
 os.environ["LITELLM_MASTER_KEY"] = "sk-test-litellm-key"
 # Same values CI effectively gets (no .env in CI, so Settings defaults apply);
 # a developer .env must not redirect the test DB engine or rerank/verify paths.
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./verified_rag.db"
+# Temp-file DB, never the repo-root ./verified_rag.db: a developer's legacy DB
+# (with since-pruned tables) must not leak into the test schema.
+_TEST_DB_PATH = Path(tempfile.mkdtemp(prefix="meridian-test-db-")) / "verified_rag.db"
+os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TEST_DB_PATH}"
 os.environ["RERANKER"] = "none"
 os.environ["RERANK_MODEL"] = "Xenova/ms-marco-MiniLM-L-6-v2"
 os.environ["VERIFY_MODE"] = "citations"
@@ -30,9 +35,15 @@ os.environ["QDRANT_LOCAL_PATH"] = ":memory:"
 
 import pytest
 
+from packages.core.db import init_db
 from services.gateway import auth
 from services.rag_engine import app as app_module
 from tests.fakes import FakeEmbedder, FakeLLM
+
+# Create the schema in the temp test DB once: bare TestClient(app) fixtures
+# never run the lifespan that calls init_db(), so tests previously relied on
+# a pre-initialized repo-root verified_rag.db existing.
+asyncio.run(init_db())
 
 
 @pytest.fixture(autouse=True)
