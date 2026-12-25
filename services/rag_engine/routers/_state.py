@@ -187,6 +187,9 @@ def _index_gate(request: Request) -> JSONResponse | None:
 
 # Persistent runtime LLM settings
 def _get_settings_file() -> Path:
+    override = os.environ.get("MERIDIAN_STORAGE_ROOT")
+    if override:
+        return Path(override) / ".meridian_settings.json"
     if os.environ.get("APP_ENV") == "testing":
         return Path("/tmp/meridian_test_settings.json")
     return Path(__file__).parents[2] / ".meridian_settings.json"
@@ -379,6 +382,7 @@ def _save_persisted_settings(settings: dict[str, Any]) -> None:
         {k: v for k, v in settings.items() if not k.endswith(SECRET_SUFFIX) and k != "api_key"},
     )
     try:
+        settings_file.parent.mkdir(parents=True, exist_ok=True)
         if secrets:
             save_secrets(secrets_file, secrets)
         with open(settings_file, "w", encoding="utf-8") as f:
@@ -454,13 +458,16 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
             "ollama": ("http://localhost:11434/v1", "llama3:latest"),
             "custom": ("", ""),
             "litellm": ("http://localhost:4000", "gpt-4o-mini"),
+            "mock": ("", "deterministic-mock-v1"),
         }
         default_url, default_model = defaults.get(provider, ("", ""))
+        model = "deterministic-mock-v1" if provider == "mock" else (generic["model"] or default_model)
+        base_url = "" if provider == "mock" else (generic["base_url"] or default_url)
         return {
             "provider": provider,
-            "model": generic["model"] or default_model,
-            "api_key": generic["api_key"] or None,
-            "base_url": generic["base_url"] or default_url,
+            "model": model,
+            "api_key": None if provider == "mock" else (generic["api_key"] or None),
+            "base_url": base_url,
         }
     provider_models = settings.get("provider_models", {})
     configured_model = settings.get("default_model")
@@ -495,6 +502,8 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
         "mock": "deterministic-mock-v1",
     }
     model = configured_model or provider_models.get(provider) or default_models[provider]
+    if provider == "mock":
+        model = "deterministic-mock-v1"
     api_key = getattr(_settings, f"{provider}_api_key", None) or settings.get(
         f"{provider}_api_key"
     )
@@ -505,6 +514,10 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
     )
     if provider == "custom":
         base_url = _settings.custom_base_url or settings.get("custom_base_url") or base_url
+    if provider == "mock":
+        # Offline provider: never echo a stale custom/local base URL.
+        api_key = None
+        base_url = ""
 
     return {
         "provider": provider,

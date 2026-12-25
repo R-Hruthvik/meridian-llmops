@@ -48,15 +48,15 @@ def test_custom_active_provider_does_not_borrow_litellm_verdict(client, runtime_
     assert res.status_code == 200
     body = res.json()
     assert body["active_provider"] == "custom"
-    # LiteLLM proxy is up, but the active custom provider was not probed by
-    # this read endpoint and must not be reported as the gateway's verdict.
-    assert body["litellm_proxy_reachable"] is True
-    assert body["litellm_proxy_status"] == "reachable"
+    # LiteLLM proxy is not on the active path for a direct custom provider.
+    # Do not report a stale/degraded proxy probe as an error.
+    assert body["litellm_proxy_reachable"] is None
+    assert body["litellm_proxy_status"] == "not_applicable"
     assert body["active_provider_reachable"] is None
     assert body["active_provider_status"] == "not_checked"
     assert body["active_provider_via_litellm_proxy"] is False
     assert body["provider_status"]["active_provider"] == "custom"
-    assert body["provider_status"]["litellm_proxy_reachable"] is True
+    assert body["provider_status"]["litellm_proxy_status"] == "not_applicable"
     # URL credentials never leak.
     assert "secretpass" not in res.text
     assert "user:" not in body["base_url"]
@@ -95,7 +95,11 @@ def test_mock_active_provider_reports_mock_status(client, runtime_state):
     assert body["active_provider"] == "mock"
     assert body["active_provider_reachable"] is True
     assert body["active_provider_status"] == "mock"
-    assert body["litellm_proxy_reachable"] is True
+    # LiteLLM is not used in mock mode; do not report degraded/unreachable.
+    assert body["litellm_proxy_status"] == "not_applicable"
+    assert body["litellm_proxy_reachable"] is None
+    assert body["default_model"] == "deterministic-mock-v1"
+    assert body["base_url"] is None
 
 
 def test_unprobed_litellm_status_is_not_checked(client, monkeypatch, runtime_state):

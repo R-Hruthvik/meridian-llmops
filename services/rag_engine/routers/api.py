@@ -252,17 +252,30 @@ def _probe_tcp(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
-def _check_docker_services(settings=None) -> dict[str, Any]:
+def _check_docker_services(settings=None, active_provider: str | None = None) -> dict[str, Any]:
     if settings is None:
         settings = _core_get_settings()
 
-    qdrant_host = getattr(settings, "qdrant_host", "localhost") if settings else "localhost"
-    qdrant_port = getattr(settings, "qdrant_port", 6333) if settings else 6333
-    qdrant_url = (
-        f"http://{qdrant_host}:{qdrant_port}/collections"
-        if settings
-        else "http://localhost:6333/collections"
-    )
+    vector_backend = getattr(settings, "vector_backend", "qdrant")
+    if vector_backend == "qdrant_local":
+        qdrant_url = "embedded (qdrant_local)"
+        qdrant_ok = True
+        qdrant_status = {
+            "status": "reachable",
+            "endpoint": qdrant_url,
+            "reachable": True,
+            "detail": "Embedded qdrant_local backend (in-process).",
+        }
+    else:
+        qdrant_host = getattr(settings, "qdrant_host", "localhost") if settings else "localhost"
+        qdrant_port = getattr(settings, "qdrant_port", 6333) if settings else 6333
+        qdrant_url = f"http://{qdrant_host}:{qdrant_port}/collections"
+        qdrant_ok = _probe_http(qdrant_url)
+        qdrant_status = {
+            "status": "reachable" if qdrant_ok else "degraded",
+            "endpoint": qdrant_url,
+            "reachable": qdrant_ok,
+        }
 
     litellm_url = (
         f"{getattr(settings, 'litellm_base_url', 'http://localhost:4000').rstrip('/')}/health"
@@ -270,31 +283,52 @@ def _check_docker_services(settings=None) -> dict[str, Any]:
         else "http://localhost:4000/health"
     )
 
-    qdrant_ok = _probe_http(qdrant_url)
-    litellm_ok = _probe_http(litellm_url) or _probe_http(f"{litellm_url}/readiness")
+    provider = (active_provider or "").lower().strip()
+    if not provider:
+        try:
+            provider = str(
+                (_resolve_active_llm_config_with_secrets() or {}).get("provider") or ""
+            ).lower()
+        except Exception:  # noqa: BLE001 - probe must stay best-effort
+            provider = ""
 
-    return {
-        "qdrant": {
-            "status": "reachable" if qdrant_ok else "degraded",
-            "endpoint": qdrant_url,
-            "reachable": qdrant_ok,
-        },
-        "litellm": {
+    if provider and provider != "litellm":
+        litellm_status = {
+            "status": "not_applicable",
+            "endpoint": litellm_url,
+            "reachable": False,
+            "detail": f"LiteLLM proxy not used (active provider: {provider}).",
+        }
+    else:
+        litellm_ok = _probe_http(litellm_url) or _probe_http(f"{litellm_url}/readiness")
+        litellm_status = {
             "status": "reachable" if litellm_ok else "degraded",
             "endpoint": litellm_url,
             "reachable": litellm_ok,
-        },
+        }
+
+    return {
+        "qdrant": qdrant_status,
+        "litellm": litellm_status,
     }
 
 
 def _log_service_banner(statuses: dict[str, Any]) -> None:
     lines = ["", "=" * 62, " Meridian Service Readiness Check", "=" * 62]
     for name, info in statuses.items():
-        icon = "✓" if info["reachable"] else "✗"
-        state = "REACHABLE" if info["reachable"] else "DEGRADED"
-        lines.append(f"  {icon} {name:10s} [{state:30s}] {info['endpoint']}")
-    if all(v["reachable"] for v in statuses.values()):
-        lines.append("  All Docker services reachable - production mode")
+        status = str(info.get("status") or ("reachable" if info.get("reachable") else "degraded"))
+        if status == "not_applicable":
+            icon = "-"
+            state = "NOT APPLICABLE"
+        elif info.get("reachable"):
+            icon = "✓"
+            state = "REACHABLE"
+        else:
+            icon = "✗"
+            state = "DEGRADED"
+        lines.append(f"  {icon} {name:10s} [{state:30s}] {info.get('endpoint', '')}")
+    if all(v.get("reachable") or v.get("status") == "not_applicable" for v in statuses.values()):
+        lines.append("  Required services reachable (non-applicable services skipped)")
     else:
         lines.append("  Some services degraded - in-memory fallback active (graceful)")
     lines.append("=" * 62)

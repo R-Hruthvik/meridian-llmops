@@ -104,15 +104,10 @@ def _provider_reachability(
         if isinstance(entry, dict):
             litellm_entry = entry
     litellm_reachable: bool | None = None
-    if litellm_entry.get("status") not in (None, "unknown") and isinstance(
+    if litellm_entry.get("status") not in (None, "unknown", "not_applicable") and isinstance(
         litellm_entry.get("reachable"), bool
     ):
         litellm_reachable = litellm_entry["reachable"]
-    litellm_status = (
-        "not_checked"
-        if litellm_reachable is None
-        else ("reachable" if litellm_reachable else "unreachable")
-    )
 
     provider = str(resolved.get("provider") or "").lower()
     if provider == "mock":
@@ -120,10 +115,27 @@ def _provider_reachability(
         active_status = "mock"
     elif provider == "litellm":
         active_reachable = litellm_reachable
-        active_status = litellm_status
+        active_status = (
+            "not_checked"
+            if litellm_reachable is None
+            else ("reachable" if litellm_reachable else "unreachable")
+        )
     else:
         active_reachable = None
         active_status = "not_checked"
+
+    if provider == "litellm":
+        litellm_status = (
+            "not_checked"
+            if litellm_reachable is None
+            else ("reachable" if litellm_reachable else "unreachable")
+        )
+    else:
+        # LiteLLM is not on the active path; don't report a stale probe as failure.
+        litellm_reachable = None
+        litellm_status = "not_applicable"
+        detail = "LiteLLM proxy not used for the active provider."
+        litellm_entry = {**litellm_entry, "status": "not_applicable", "detail": detail}
 
     return {
         "active_provider": provider,
@@ -132,6 +144,7 @@ def _provider_reachability(
         "active_provider_via_litellm_proxy": provider == "litellm",
         "litellm_proxy_reachable": litellm_reachable,
         "litellm_proxy_status": litellm_status,
+        "litellm_proxy_detail": litellm_entry.get("detail"),
     }
 
 
@@ -161,12 +174,19 @@ async def get_llm_settings(request: Request, tenant_id: str = Depends(require_ad
         resolved, getattr(app_state, "service_status", None)
     )
     # Return all settings EXCEPT api keys - never expose any key information
+    active_provider = str(resolved.get("provider") or "").lower()
+    display_base_url = None if active_provider == "mock" else _sanitize_url(resolved.get("base_url"))
+    display_model = "deterministic-mock-v1" if active_provider == "mock" else resolved["model"]
+    display_custom_base_url = None if active_provider == "mock" else _sanitize_url(
+        _runtime_llm_settings.get("custom_base_url")
+    )
+
     safe_settings = {
-        "active_provider": resolved["provider"],
-        "default_model": resolved["model"],
-        "base_url": _sanitize_url(resolved["base_url"]),
+        "active_provider": active_provider,
+        "default_model": display_model,
+        "base_url": display_base_url,
         "litellm_base_url": _sanitize_url(_runtime_llm_settings.get("litellm_base_url")),
-        "custom_base_url": _sanitize_url(_runtime_llm_settings.get("custom_base_url")),
+        "custom_base_url": display_custom_base_url,
         "provider_models": _runtime_llm_settings.get("provider_models"),
         "provider_available_models": _runtime_llm_settings.get("provider_available_models"),
         # Add configured status for each provider (True/False, no key info)
