@@ -39,3 +39,12 @@ class ProviderConfigError(ProviderError):
 
     def __init__(self, provider: str, message: str):
         super().__init__(provider, 503, message)
+
+
+class ProviderNotConfiguredError(ProviderError):
+    """No real LLM provider is configured; the caller must connect one."""
+
+    DEFAULT_MESSAGE = "No LLM provider is configured. Connect a real model in Settings."
+
+    def __init__(self, provider: str = "unknown", message: str | None = None):
+        super().__init__(provider, 503, message or self.DEFAULT_MESSAGE)

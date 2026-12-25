@@ -37,7 +37,7 @@ def test_check_docker_services_qdrant_local_and_mock_litellm_not_applicable(monk
     from services.rag_engine.routers.api import _check_docker_services
 
     settings = Settings(vector_backend="qdrant_local")
-    status = _check_docker_services(settings=settings, active_provider="mock")
+    status = _check_docker_services(settings=settings, active_provider="openai")
 
     qdrant = status["qdrant"]
     assert qdrant["endpoint"] == "embedded (qdrant_local)"
@@ -71,12 +71,12 @@ def test_check_docker_services_probes_litellm_only_when_active(monkeypatch):
     assert status["litellm"]["reachable"] is False
 
 
-def test_settings_llm_mock_mode_is_honest_and_canonical(runtime_client_and_state):
+def test_settings_llm_unconfigured_is_honest(runtime_client_and_state):
     client, runtime_state = runtime_client_and_state
     runtime_state.update(
         {
-            "active_provider": "mock",
-            "default_model": "mock-model",  # stale drift
+            "active_provider": None,
+            "default_model": None,
             "custom_base_url": "http://localhost:3010/v1",  # stale leak
         }
     )
@@ -85,15 +85,49 @@ def test_settings_llm_mock_mode_is_honest_and_canonical(runtime_client_and_state
     assert res.status_code == 200
     body = res.json()
 
-    assert body["active_provider"] == "mock"
-    assert body["default_model"] == "deterministic-mock-v1"
+    assert body["configured"] is False
+    assert body["active_provider"] is None
+    assert body["default_model"] is None
     assert body["base_url"] is None
+    assert body["active_provider_status"] == "not_configured"
+    assert body["active_provider_reachable"] is None
 
-    # LiteLLM is not on the path in mock mode.
+    # LiteLLM is not on the path when no provider is active.
     assert body["litellm_proxy_status"] == "not_applicable"
     assert body["litellm_proxy_reachable"] is None
-    assert body["active_provider_status"] == "mock"
-    assert body["active_provider_reachable"] is True
+    assert "localhost:3010" not in json.dumps(body)
+
+
+def test_legacy_mock_settings_are_ignored_without_crash(runtime_client_and_state, monkeypatch, tmp_path):
+    from services.rag_engine.routers import _state
+
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    (storage / ".meridian_settings.json").write_text(
+        json.dumps(
+            {
+                "active_provider": "mock",
+                "default_model": "deterministic-mock-v1",
+                "provider_models": {"mock": "deterministic-mock-v1", "openai": "gpt-4o-mini"},
+                "custom_base_url": "http://localhost:3010/v1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MERIDIAN_STORAGE_ROOT", str(storage))
+    loaded = _state._load_persisted_settings()
+
+    client, runtime_state = runtime_client_and_state
+    runtime_state.clear()
+    runtime_state.update(loaded)
+    res = client.get("/v1/settings/llm", headers=ADMIN)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["configured"] is False
+    assert body["active_provider"] is None
+    assert body["default_model"] is None
+    assert body["legacy_provider_removed"] == "mock"
+    assert body["llm_config_warning"] == _state.LEGACY_MOCK_REMOVED_MESSAGE
     assert "localhost:3010" not in json.dumps(body)
 
 

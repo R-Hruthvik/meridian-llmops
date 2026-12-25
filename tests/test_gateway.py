@@ -86,7 +86,7 @@ def test_chat_completion_output_guardrails_block_prohibited_content(gateway_clie
             "id": "cmpl-blocked",
             "object": "chat.completion",
             "model": "fake-model",
-            "provider": "mock",
+            "provider": "openai",
             "requested_model": kwargs.get("model", "gpt-4o-mini"),
             "raw_response": {"choices": [{"message": {"content": blocked}}]},
             "choices": [
@@ -153,7 +153,7 @@ def test_chat_completion_clean_output_passthrough_shape(gateway_client, monkeypa
         "id": "cmpl-clean",
         "object": "chat.completion",
         "model": "fake-model",
-        "provider": "mock",
+        "provider": "openai",
         "requested_model": "gpt-4o-mini",
         "choices": [
             {
@@ -255,13 +255,31 @@ def test_rate_limiter_exceeded(gateway_client):
     assert got_429 is True
 
 
-def test_successful_chat_completion(gateway_client, monkeypatch):
+def test_chat_completion_unconfigured_returns_503(gateway_client):
+    response = gateway_client.post(
+        "/v1/chat/completions",
+        headers={"X-API-Key": "meridian-test-secret-key-2026"},
+        json={"messages": [{"role": "user", "content": "What is 2+2?"}], "model": "gpt-4o-mini"},
+    )
+    # Fail closed: no provider configured means no fabricated answer.
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "provider_not_configured"
+
+
+def test_chat_completion_unreachable_provider_returns_502(gateway_client, monkeypatch):
+    from packages.core.settings import get_settings
+    from services.gateway import app as gateway_app_module
     from services.gateway.app import litellm_client
 
     class _UnavailableProvider:
         async def post(self, *args, **kwargs):
             raise httpx.ConnectError("simulated connection failure")
 
+    monkeypatch.setattr(
+        gateway_app_module,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"provider": "litellm"}),
+    )
     monkeypatch.setattr(litellm_client, "allow_private_provider_urls", True)
     monkeypatch.setattr(litellm_client, "_get_client", lambda: _UnavailableProvider())
     response = gateway_client.post(
@@ -269,9 +287,5 @@ def test_successful_chat_completion(gateway_client, monkeypatch):
         headers={"X-API-Key": "meridian-test-secret-key-2026"},
         json={"messages": [{"role": "user", "content": "What is 2+2?"}], "model": "gpt-4o-mini"},
     )
-    # Without a real LLM backend, the gateway should return 502 (not a fabricated answer)
     assert response.status_code == 502
-    assert (
-        "error" in response.json()["detail"].lower()
-        or "LLM provider error" in response.json()["detail"]
-    )
+    assert "LLM provider error" in response.json()["detail"]

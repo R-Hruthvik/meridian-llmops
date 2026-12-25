@@ -39,6 +39,7 @@ def test_custom_active_provider_does_not_borrow_litellm_verdict(client, runtime_
         {
             "active_provider": "custom",
             "custom_base_url": "https://user:secretpass@custom.example/v1",
+            "custom_api_key": "test-custom-key",
             "default_model": "custom-model",
         }
     )
@@ -85,21 +86,39 @@ def test_litellm_active_provider_follows_proxy_verdict(client, monkeypatch, runt
     assert body["litellm_proxy_reachable"] is False
 
 
-def test_mock_active_provider_reports_mock_status(client, runtime_state):
-    runtime_state.update({"active_provider": "mock"})
+def test_unconfigured_active_provider_reports_not_configured(client, runtime_state):
+    runtime_state.update({"active_provider": None, "default_model": None})
 
     res = client.get("/v1/settings/llm", headers=HDR)
 
     assert res.status_code == 200
     body = res.json()
-    assert body["active_provider"] == "mock"
-    assert body["active_provider_reachable"] is True
-    assert body["active_provider_status"] == "mock"
-    # LiteLLM is not used in mock mode; do not report degraded/unreachable.
+    assert body["configured"] is False
+    assert body["active_provider"] is None
+    assert body["default_model"] is None
+    assert body["base_url"] is None
+    assert body["active_provider_reachable"] is None
+    assert body["active_provider_status"] == "not_configured"
     assert body["litellm_proxy_status"] == "not_applicable"
     assert body["litellm_proxy_reachable"] is None
-    assert body["default_model"] == "deterministic-mock-v1"
-    assert body["base_url"] is None
+
+
+def test_legacy_mock_provider_normalizes_to_unconfigured(client, runtime_state):
+    runtime_state.update(
+        {"active_provider": "mock", "default_model": "deterministic-mock-v1"}
+    )
+
+    res = client.get("/v1/settings/llm", headers=HDR)
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["configured"] is False
+    assert body["active_provider"] is None
+    assert body["default_model"] is None
+    assert body["legacy_provider_removed"] == "mock"
+    assert body["llm_config_warning"] == (
+        "Removed legacy provider 'mock' ignored; configure a real LLM provider in Settings."
+    )
 
 
 def test_unprobed_litellm_status_is_not_checked(client, monkeypatch, runtime_state):

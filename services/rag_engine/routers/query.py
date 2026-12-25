@@ -15,10 +15,11 @@ from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from packages.core.errors import ProviderNotConfiguredError
 from packages.core.models import (
     GuardrailResult,
     QueryRequest,
@@ -31,6 +32,7 @@ from packages.core.models import (
 )
 from services.rag_engine.deps import get_db, require_user
 from services.rag_engine.routers._state import (
+    _is_llm_configured,
     _settings,
     agent_graph_ref,
     index_gate_ref,
@@ -49,6 +51,21 @@ _index_gate = index_gate_ref
 retriever = retriever_ref
 tracer = tracer_ref
 agent_graph = agent_graph_ref
+
+NOT_CONFIGURED_MESSAGE = ProviderNotConfiguredError.DEFAULT_MESSAGE
+
+
+def _provider_not_configured_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "error": {
+                "code": "provider_not_configured",
+                "message": NOT_CONFIGURED_MESSAGE,
+                "detail": NOT_CONFIGURED_MESSAGE,
+            }
+        },
+    )
 
 
 class GuardrailCheckRequest(BaseModel):
@@ -442,7 +459,6 @@ def _build_query_response(
     timings_ms["total"] = elapsed_ms
     provider_value = final_state.get("serving_provider")
     model_value = final_state.get("serving_model")
-    preview_mode = "extractive_mock" if provider_value == "mock" else None
     if final_state.get("is_refusal", False):
         provider_value, model_value = None, None
     llm_served = bool(provider_value and model_value)
@@ -467,7 +483,6 @@ def _build_query_response(
             model=model_value,
             fresh=llm_served,
         ),
-        preview_mode=preview_mode,
         degraded_reason=degraded_reason,
         retry_warnings=retry_warnings,
         answer_status=final_state.get("answer_status", "answered"),
@@ -495,6 +510,8 @@ async def query_endpoint(
     blocked = _index_gate(request)
     if blocked is not None:
         return blocked
+    if not _is_llm_configured():
+        return _provider_not_configured_response()
     start_time = time.perf_counter()
     request_id = str(uuid.uuid4())
     trace_ctx = tracer.trace(name="rag-query-pipeline", tenant_id=tenant_id, query=req.query)
@@ -791,6 +808,8 @@ async def query_stream_endpoint(
     blocked = _index_gate(request)
     if blocked is not None:
         return blocked
+    if not _is_llm_configured():
+        return _provider_not_configured_response()
     client_guardrails_enabled = not (
         req.enforce_guardrails is False and _settings.allow_client_disable_guardrails
     )

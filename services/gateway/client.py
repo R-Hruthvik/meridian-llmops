@@ -3,14 +3,13 @@
 import asyncio
 import json
 import logging
-import re
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 
 from packages.core.config import get_settings
-from packages.core.errors import ProviderConfigError, ProviderError
+from packages.core.errors import ProviderConfigError, ProviderError, ProviderNotConfiguredError
 from services.gateway.providers import PROVIDERS
 from services.gateway.safe_http import (
     PinnedAsyncHTTPTransport,
@@ -20,113 +19,6 @@ from services.gateway.safe_http import (
 
 logger = logging.getLogger("meridian.gateway.client")
 
-MOCK_PROVIDER = "mock"
-MOCK_MODEL = "deterministic-mock-v1"
-MOCK_REFUSAL_ANSWER = "I don't have enough information in the provided documents to answer that."
-# Source headers are rendered as "[n] (chunk_id: ..., file: ...)" lines in the user message.
-_MOCK_SOURCE_PATTERN = re.compile(r"^\[(\d+)\] \((?:chunk_id: [^,\n]*, )?file: ", re.MULTILINE)
-_MOCK_SOURCE_BLOCK_PATTERN = re.compile(
-    r"^\[(\d+)\] \((?:chunk_id: [^,\n]*, )?file: [^\n]*\)\n<source_text>\n(.*?)\n</source_text>",
-    re.MULTILINE | re.DOTALL,
-)
-_MOCK_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
-_MOCK_TOKEN = re.compile(r"[A-Za-z0-9_]+")
-_MOCK_STOP_WORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "i",
-    "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was",
-    "what", "when", "where", "which", "who", "why", "with", "you", "your",
-    "question", "sources", "source", "answer", "explain", "describe",
-}
-
-
-def _mock_extract_sentence(text: str, limit: int = 220) -> str:
-    """Pick one deterministic, readable sentence/span from a source block."""
-    cleaned = " ".join(text.split()).strip()
-    if not cleaned:
-        return ""
-    parts = _MOCK_SENTENCE_SPLIT.split(cleaned, maxsplit=1)
-    sentence = parts[0].strip() if parts and parts[0].strip() else cleaned
-    if len(sentence) > limit:
-        trimmed = sentence[:limit].rsplit(" ", 1)[0].strip()
-        sentence = (trimmed or sentence[:limit].strip()).rstrip(" ,;:") + "..."
-    return sentence
-
-
-def _mock_tokens(text: str) -> set[str]:
-    return {
-        token.lower()
-        for token in _MOCK_TOKEN.findall(text)
-        if len(token) > 2 and token.lower() not in _MOCK_STOP_WORDS
-    }
-
-
-def _mock_has_overlap(question_tokens: set[str], source_tokens: set[str]) -> bool:
-    if not question_tokens:
-        return True
-    if question_tokens & source_tokens:
-        return True
-    # Light stem-like prefix/substring match to avoid false refusals (store/stored/setup/settings).
-    source_prefixes = {token[:3] for token in source_tokens if len(token) >= 3}
-    for token in question_tokens:
-        if len(token) >= 3 and token[:3] in source_prefixes:
-            return True
-        if any(
-            (len(token) >= 3 and len(source) >= 3) and (token in source or source in token)
-            for source in source_tokens
-        ):
-            return True
-    return False
-
-
-def _mock_answer(messages: list[dict[str, str]]) -> str:
-    """Build a deterministic extractive answer from numbered source blocks."""
-    text = "\n".join(
-        str(message.get("content", ""))
-        for message in messages
-        if message.get("role") == "user"
-    )
-    question_match = re.search(r"Question:\s*(.*?)\n\nSources:", text, re.DOTALL)
-    question = question_match.group(1).strip() if question_match else ""
-    question_tokens = _mock_tokens(question)
-
-    seen: set[str] = set()
-    points: list[str] = []
-    source_text_parts: list[str] = []
-    for match in _MOCK_SOURCE_BLOCK_PATTERN.finditer(text):
-        number = match.group(1)
-        source_text = match.group(2)
-        source_text_parts.append(source_text)
-        if number in seen:
-            continue
-        seen.add(number)
-        sentence = _mock_extract_sentence(source_text)
-        if not sentence:
-            continue
-        points.append(f"- {sentence} [{number}]")
-        if len(points) == 3:
-            break
-
-    if points:
-        if question_tokens:
-            source_tokens = _mock_tokens(" ".join(source_text_parts))
-            if not _mock_has_overlap(question_tokens, source_tokens):
-                return MOCK_REFUSAL_ANSWER
-        return "\n".join(points)
-
-    # Fallback: cite parsed source headers if blocks are malformed but present.
-    numbers: list[str] = []
-    for match in _MOCK_SOURCE_PATTERN.finditer(text):
-        if match.group(1) not in numbers:
-            numbers.append(match.group(1))
-    if numbers:
-        return MOCK_REFUSAL_ANSWER
-    return MOCK_REFUSAL_ANSWER
-
-
-def _mock_chunks(answer: str) -> list[str]:
-    """Split the mock answer into a few deterministic streaming deltas."""
-    size = 24
-    return [answer[index : index + size] for index in range(0, len(answer), size)]
 
 
 class LiteLLMClient:
@@ -291,9 +183,11 @@ class LiteLLMClient:
         stream: bool = False,
     ) -> tuple[str, dict[str, str], dict[str, Any], str | None, str]:
         """Resolve provider, endpoint, headers, and JSON body for a completion call."""
-        target_provider = (provider or "litellm").lower()
-        if target_provider not in (*PROVIDERS, "litellm"):
-            raise ProviderConfigError(target_provider, f"Unknown LLM provider: {target_provider}")
+        target_provider = (provider or "").lower()
+        if target_provider not in PROVIDERS and target_provider != "litellm":
+            raise ProviderNotConfiguredError(
+                target_provider or "unknown", "No LLM provider is configured. Connect a real model in Settings."
+            )
         is_proxy = target_provider == "litellm"
         if is_proxy:
             spec = None
@@ -352,31 +246,6 @@ class LiteLLMClient:
         api_key: str | None = None,
         base_url: str | None = None,
     ) -> dict[str, Any]:
-        if (provider or "").lower() == MOCK_PROVIDER:
-            content = _mock_answer(messages)
-            self._record_served(MOCK_PROVIDER, MOCK_MODEL, model, True)
-            self.last_response = {
-                "provider": MOCK_PROVIDER,
-                "requested_model": model,
-                "model": MOCK_MODEL,
-                "raw": None,
-            }
-            return {
-                "id": "cmpl-mock",
-                "object": "chat.completion",
-                "model": MOCK_MODEL,
-                "provider": MOCK_PROVIDER,
-                "requested_model": model,
-                "raw_response": {"choices": [{"message": {"content": content}}]},
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": content},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": None,
-            }
         endpoint, headers, payload, target_key, target_provider = self._build_request(
             messages, model, temperature, max_tokens, provider, api_key, base_url
         )
@@ -563,18 +432,6 @@ class LiteLLMClient:
         base_url: str | None = None,
     ) -> AsyncIterator[str]:
         """Yield assistant text deltas from a provider's streaming completion."""
-        if (provider or "").lower() == MOCK_PROVIDER:
-            answer = _mock_answer(messages)
-            self._record_served(MOCK_PROVIDER, MOCK_MODEL, model, True)
-            self.last_response = {
-                "provider": MOCK_PROVIDER,
-                "requested_model": model,
-                "model": MOCK_MODEL,
-                "raw": None,
-            }
-            for piece in _mock_chunks(answer):
-                yield piece
-            return
         endpoint, headers, payload, target_key, target_provider = self._build_request(
             messages, model, temperature, max_tokens, provider, api_key, base_url, stream=True
         )

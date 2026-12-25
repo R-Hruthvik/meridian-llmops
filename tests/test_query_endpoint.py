@@ -1,8 +1,12 @@
 """End-to-end tests for the full /v1/query path (not only /v1/retrieve)."""
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("configured_test_provider")
+
+
 import json
 
-import pytest
 from fastapi.testclient import TestClient
 
 from services.rag_engine import app as app_module

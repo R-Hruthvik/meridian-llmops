@@ -1,6 +1,10 @@
 """Index failures must reach HTTP callers with an actionable structured error."""
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("configured_test_provider")
+
+
 from fastapi.testclient import TestClient
 
 from services.rag_engine import app as app_module

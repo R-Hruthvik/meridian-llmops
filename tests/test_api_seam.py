@@ -41,6 +41,34 @@ def client():
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def fake_llm_provider(monkeypatch):
+    """Run the seam with a deterministic fake provider; never a real network call."""
+    from services.rag_engine import app as app_module
+    from services.rag_engine.routers import api as api_module
+    from tests.fakes import FakeLLM
+
+    snapshot = dict(app_module._runtime_llm_settings)
+    llm = FakeLLM()
+    graph = build_rag_agent_graph(
+        retriever=app_module.retriever,
+        llm_client=llm,
+        llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
+        min_dense_score=0.0,
+        verify_mode="citations",
+    )
+    monkeypatch.setattr(app_module, "llm_client", llm)
+    monkeypatch.setattr(app_module, "agent_graph", graph)
+    monkeypatch.setattr(api_module, "llm_client", llm)
+    monkeypatch.setattr(api_module, "agent_graph", graph)
+    app_module._runtime_llm_settings.update(
+        {"active_provider": "openai", "openai_api_key": "test-key", "default_model": "gpt-4o-mini"}
+    )
+    yield
+    app_module._runtime_llm_settings.clear()
+    app_module._runtime_llm_settings.update(snapshot)
+
+
 def test_api_health(client):
     res = client.get("/health", headers={"X-API-Key": "meridian-test-secret-key-2026"})
     assert res.status_code == 200

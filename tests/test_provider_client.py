@@ -469,9 +469,11 @@ async def test_short_key_is_redacted_from_transport_exception_message():
 
 
 @pytest.mark.asyncio
-async def test_unknown_provider_is_a_typed_configuration_error():
+async def test_unknown_provider_is_a_typed_not_configured_error():
+    from packages.core.errors import ProviderNotConfiguredError
+
     client = LiteLLMClient()
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(ProviderNotConfiguredError) as exc:
         await client.chat_completion(
             [{"role": "user", "content": "hi"}],
             provider="madeup",
@@ -479,7 +481,8 @@ async def test_unknown_provider_is_a_typed_configuration_error():
             api_key="test-api-key",
             base_url="https://example.test",
         )
-    assert type(exc.value).__name__ == "ProviderConfigError"
+    assert exc.value.status == 503
+    assert exc.value.message == "No LLM provider is configured. Connect a real model in Settings."
 
 
 @pytest.mark.asyncio

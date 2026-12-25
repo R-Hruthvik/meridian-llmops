@@ -1,12 +1,16 @@
 """Tests for P0 bug fixes in the Meridian LLMOps platform."""
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("configured_test_provider")
+
+
 import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 
 # ─── Fix 1: Leaked API key in .meridian_settings.json ─────────────────────────

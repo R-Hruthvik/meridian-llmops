@@ -46,6 +46,30 @@ from tests.fakes import FakeEmbedder, FakeLLM
 asyncio.run(init_db())
 
 
+@pytest.fixture
+def configured_test_provider():
+    """Give every test a configured (but offline/fake) LLM provider.
+
+    The shipped mock provider is gone; tests that exercise generation inject
+    FakeLLM or a test-only HTTP transport. This only satisfies the fail-closed
+    gate so those tests reach the pipeline instead of returning 503, and no
+    test may use a real provider credential.
+    """
+    from services.rag_engine import app as app_module
+
+    snapshot = dict(app_module._runtime_llm_settings)
+    app_module._runtime_llm_settings.update(
+        {
+            "active_provider": "openai",
+            "openai_api_key": "test-key-not-real",
+            "default_model": "gpt-4o-mini",
+        }
+    )
+    yield
+    app_module._runtime_llm_settings.clear()
+    app_module._runtime_llm_settings.update(snapshot)
+
+
 @pytest.fixture(autouse=True)
 def app_test_embedder(monkeypatch, tmp_path):
     """API unit tests inject a cheap embedder rather than downloading model weights."""

@@ -26,6 +26,7 @@ from fastapi import Request, status
 from fastapi.responses import JSONResponse
 
 from packages.core.secrets_store import SECRET_SUFFIX, load_secrets, save_secrets
+from services.gateway.providers import PROVIDERS
 from services.gateway.safe_http import (
     PinnedAsyncHTTPTransport as _PinnedAsyncHTTPTransport,
 )
@@ -37,6 +38,45 @@ from services.ingestion import storage as ingestion_storage
 
 logger = logging.getLogger("meridian.rag_engine")
 _api_module: ModuleType | None = None
+
+# Legacy provider name read from pre-removal settings; the only place the
+# historical name is recognized, for one-time migration to unconfigured.
+LEGACY_PROVIDER = "mock"
+LEGACY_PROVIDER_REMOVED_MESSAGE = (
+    "Removed legacy provider 'mock' ignored; configure a real LLM provider in Settings."
+)
+
+_legacy_provider_removed: str | None = None
+
+
+def get_legacy_provider_removed() -> str | None:
+    """Return the legacy provider name normalized out of settings, if any."""
+    return _legacy_provider_removed
+
+
+def _normalize_mock_legacy(settings: MutableMapping[str, Any]) -> bool:
+    """Drop persisted ``mock`` provider state in memory; never silently substitute."""
+    global _legacy_provider_removed
+    changed = False
+    if str(settings.get("active_provider") or "").lower() == LEGACY_PROVIDER:
+        settings["active_provider"] = None
+        # The legacy mock provider pinned this model; drop it with the provider.
+        settings["default_model"] = None
+        changed = True
+    provider_models = settings.get("provider_models")
+    if isinstance(provider_models, dict) and any(
+        str(key).lower() == LEGACY_PROVIDER for key in provider_models
+    ):
+        settings["provider_models"] = {
+            key: value
+            for key, value in provider_models.items()
+            if str(key).lower() != LEGACY_PROVIDER
+        }
+        changed = True
+    if changed:
+        _legacy_provider_removed = LEGACY_PROVIDER
+        logger.warning(LEGACY_PROVIDER_REMOVED_MESSAGE)
+    return changed
 
 
 def bind_api_module(module: ModuleType) -> None:
@@ -210,7 +250,7 @@ def _get_secrets_file() -> Path:
 
 
 _default_llm_settings: dict[str, Any] = {
-    "active_provider": "openai",
+    "active_provider": None,
     "openai_api_key": "",
     "openai_org_id": "",
     "openai_proj_id": "",
@@ -226,7 +266,7 @@ _default_llm_settings: dict[str, Any] = {
     "deepseek_base_url": "",
     "ollama_base_url": "",
     "custom_base_url": "",
-    "default_model": "gpt-4o-mini",
+    "default_model": None,
     "litellm_base_url": "http://localhost:4000",
     "provider_models": {
         "openai": "gpt-4o-mini",
@@ -285,6 +325,7 @@ def _load_persisted_settings() -> dict[str, Any]:
         except OSError:
             logger.warning("Could not remove migrated secrets from settings file.")
     settings.update(secrets)
+    _normalize_mock_legacy(settings)
     return settings
 
 
@@ -433,7 +474,9 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
     Internal only: returns secrets (``api_key``) for the LLM data plane
     (agent graph, connectivity test). Never expose via API responses.
     """
-    settings = dict(_runtime_llm_settings)
+    settings = _runtime_llm_settings
+    if str(settings.get("active_provider") or "").lower() == LEGACY_PROVIDER:
+        _normalize_mock_legacy(settings)
     env_settings = _settings
     generic = {
         "provider": env_settings.provider,
@@ -444,10 +487,16 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
     generic_active = any(
         isinstance(v, str) and v.strip() for k, v in generic.items() if k != "provider"
     )
-    provider = (
-        generic["provider"]
-        or ("custom" if generic_active else settings.get("active_provider", "openai"))
-    ).lower()
+    if generic["provider"]:
+        provider = str(generic["provider"]).lower()
+    elif generic_active:
+        # Generic key/base_url/model without PROVIDER means a custom endpoint.
+        provider = "custom"
+    else:
+        provider = str(settings.get("active_provider") or "").lower()
+    if provider == LEGACY_PROVIDER:
+        _normalize_mock_legacy(settings)
+        provider = ""
     if generic_active:
         defaults = {
             "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
@@ -458,20 +507,17 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
             "ollama": ("http://localhost:11434/v1", "llama3:latest"),
             "custom": ("", ""),
             "litellm": ("http://localhost:4000", "gpt-4o-mini"),
-            "mock": ("", "deterministic-mock-v1"),
         }
         default_url, default_model = defaults.get(provider, ("", ""))
-        model = "deterministic-mock-v1" if provider == "mock" else (generic["model"] or default_model)
-        base_url = "" if provider == "mock" else (generic["base_url"] or default_url)
-        return {
-            "provider": provider,
-            "model": model,
-            "api_key": None if provider == "mock" else (generic["api_key"] or None),
-            "base_url": base_url,
-        }
+        model = generic["model"] or default_model
+        base_url = generic["base_url"] or default_url
+        api_key = generic["api_key"] or None
+        if provider == "custom":
+            base_url = base_url or _settings.custom_base_url or settings.get("custom_base_url") or ""
+        return _unconfigured_or_configured(provider, model, api_key, base_url)
+
     provider_models = settings.get("provider_models", {})
     configured_model = settings.get("default_model")
-    from services.gateway.providers import PROVIDERS
 
     if provider == "openai_compatible":
         provider = "custom"
@@ -485,12 +531,7 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
             or "http://localhost:4000",
         }
     if provider not in PROVIDERS:
-        return {
-            "provider": provider,
-            "model": configured_model or "",
-            "api_key": None,
-            "base_url": "",
-        }
+        return {"provider": None, "model": None, "api_key": None, "base_url": ""}
     default_models = {
         "openai": "gpt-4o-mini",
         "anthropic": "claude-3-5-sonnet-20241022",
@@ -499,11 +540,8 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
         "groq": "llama-3.3-70b-versatile",
         "ollama": "llama3:latest",
         "custom": "",
-        "mock": "deterministic-mock-v1",
     }
     model = configured_model or provider_models.get(provider) or default_models[provider]
-    if provider == "mock":
-        model = "deterministic-mock-v1"
     api_key = getattr(_settings, f"{provider}_api_key", None) or settings.get(
         f"{provider}_api_key"
     )
@@ -514,24 +552,54 @@ def _resolve_active_llm_config_with_secrets() -> dict[str, Any]:
     )
     if provider == "custom":
         base_url = _settings.custom_base_url or settings.get("custom_base_url") or base_url
-    if provider == "mock":
-        # Offline provider: never echo a stale custom/local base URL.
-        api_key = None
-        base_url = ""
+    return _unconfigured_or_configured(provider, model, api_key, base_url)
 
+
+def _unconfigured_or_configured(
+    provider: str, model: str | None, api_key: str | None, base_url: str
+) -> dict[str, Any]:
+    """Return the resolved config, or an explicitly unconfigured triple.
+
+    Fail-closed: a provider without its required credential (or a custom
+    endpoint without a base URL) is not silently replaced by another model or
+    provider. The RAG plane surfaces this as HTTP 503 provider_not_configured.
+    """
+    if provider == "litellm":
+        return {
+            "provider": "litellm",
+            "model": model or "gpt-4o-mini",
+            "api_key": api_key,
+            "base_url": base_url,
+        }
+    if provider not in PROVIDERS:
+        return {"provider": None, "model": None, "api_key": None, "base_url": ""}
+    spec = PROVIDERS[provider]
+    if spec["auth_style"] != "none" and not api_key:
+        return {"provider": None, "model": None, "api_key": None, "base_url": ""}
+    if not base_url and not spec["base_url_default"]:
+        return {"provider": None, "model": None, "api_key": None, "base_url": ""}
     return {
         "provider": provider,
-        "model": model,
+        "model": model or None,
         "api_key": api_key,
         "base_url": base_url,
     }
 
 
+def normalize_legacy_provider() -> bool:
+    """Normalize legacy mock state in the live runtime mapping in place."""
+    return _normalize_mock_legacy(_runtime_llm_settings)
+
+
+def _is_llm_configured() -> bool:
+    """True only when a real provider and its credentials resolve."""
+    return bool(_resolve_active_llm_config_with_secrets().get("provider"))
+
+
 def get_active_llm_config() -> dict[str, str]:
-    """Thin no-secrets reader over the single settings owner."""
     cfg = _resolve_active_llm_config_with_secrets()
     return {
-        "provider": cfg.get("provider", "openai"),
-        "model": cfg.get("model", ""),
-        "base_url": cfg.get("base_url", ""),
+        "provider": cfg.get("provider") or "",
+        "model": cfg.get("model") or "",
+        "base_url": cfg.get("base_url") or "",
     }
