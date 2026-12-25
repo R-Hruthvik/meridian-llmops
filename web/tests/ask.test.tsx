@@ -205,7 +205,7 @@ describe('fresh Ask mount', () => {
     // query, with every view reachable.
     const dock = document.querySelector('nav[aria-label="Primary"]');
     expect(dock).not.toBeNull();
-    for (const label of ['Ask', 'Vault', 'Ops', 'Settings']) {
+    for (const label of ['Ask', 'Library', 'System', 'Settings']) {
       expect(dock?.querySelector(`button[aria-label="${label}"]`)).not.toBeNull();
     }
 
@@ -521,9 +521,13 @@ describe('AskView trust/home polish', () => {
     });
 
     const text = document.body.textContent ?? '';
-    expect(text).toContain('Mock · offline simulation');
+    expect(text).toContain('Offline preview (extractive mock)');
     expect(text).toContain('Refused');
-    expect(text).toContain('Verify');
+    // Pipeline is collapsed after completion; expand to inspect stages.
+    const traceBtn = [...document.body.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Answer ready'));
+    expect(traceBtn).not.toBeNull();
+    await act(async () => { traceBtn?.click(); await tick(20); });
+    expect(document.body.textContent).toContain('Verify');
     // 3 completed stages (Guardrails/Retrieve/Generate); Verify is skipped, not green.
     expect(document.querySelectorAll('.bg-ok-soft').length).toBe(3);
   });
@@ -1097,7 +1101,7 @@ describe('AskView integration', () => {
     expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe('1');
     expect(document.body.textContent).toContain('Thirty days');
-    expect(document.body.textContent).toContain('Evidence · 1');
+    expect(document.body.textContent).toContain('Sources · 1 cited · 1 retrieved');
     expect(document.body.textContent).toContain('citations ok · format/numeric');
 
     // Clicking the inline citation opens the Evidence Lens on the Cited tab.
@@ -1105,9 +1109,9 @@ describe('AskView integration', () => {
       chip?.click();
       await tick(20);
     });
-    const dialog = document.body.querySelector('[role="dialog"][aria-label="Evidence lens"]');
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Sources and answer breakdown"]');
     expect(dialog).not.toBeNull();
-    expect(dialog?.textContent).toContain('Cited Evidence');
+    expect(dialog?.textContent).toContain('Sources / Answer Breakdown');
     expect(dialog?.textContent).toContain('Provider shall remediate');
 
     act(() => hostRoot.unmount());
@@ -1232,7 +1236,7 @@ describe('component rendering', () => {
       );
     });
 
-    const dialog = document.body.querySelector('[role="dialog"][aria-label="Evidence lens"]');
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Sources and answer breakdown"]');
     const marks = [...(dialog?.querySelectorAll('mark') ?? [])].map((mark) => mark.textContent);
     expect(marks).toEqual(['stores', 'goods']);
     // Null rerank scores render no chip; the rrf bar is ceiling-normalized.
@@ -1266,14 +1270,14 @@ describe('component rendering', () => {
       );
     });
 
-    const dialog = document.body.querySelector('[role="dialog"][aria-label="Evidence lens"]');
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Sources and answer breakdown"]');
     expect(dialog).not.toBeNull();
     // Portaled: the scrim/drawer lives on <body>, never inside the host.
     expect(host.contains(dialog as Node)).toBe(false);
     // scrim wrapper (fixed inset-0 z-50) is a direct child of body
     expect(dialog?.parentElement?.parentElement).toBe(document.body);
-    expect(dialog?.textContent).toContain('Evidence Lens');
-    expect(dialog?.textContent).toContain('Retrieval Lab');
+    expect(dialog?.textContent).toContain('Sources / Answer Breakdown');
+    expect(dialog?.textContent).toContain('Search Inspector');
     expect(dialog?.textContent).toContain('Provider shall remediate');
     expect(dialog?.textContent).toContain('0.910');
     expect(dialog?.textContent).toContain('hybrid');
@@ -1301,8 +1305,8 @@ describe('component rendering', () => {
         <EvidenceLens open tab="cited" {...baseProps} />,
       );
     });
-    const cited = document.body.querySelector('[role="dialog"][aria-label="Evidence lens"]');
-    expect(cited?.textContent).toContain('citations ok'); // subtitle: "1 chunks · citations ok"
+    const cited = document.body.querySelector('[role="dialog"][aria-label="Sources and answer breakdown"]');
+    expect(cited?.textContent).toContain('citations ok'); // subtitle shows passage count + verdict"
 
     act(() => {
       hostRoot.render(
@@ -1310,7 +1314,7 @@ describe('component rendering', () => {
       );
     });
     await tick(40);
-    const lab = document.body.querySelector('[role="dialog"][aria-label="Evidence lens"]');
+    const lab = document.body.querySelector('[role="dialog"][aria-label="Sources and answer breakdown"]');
     expect(lab?.textContent).not.toContain('citations ok');
     expect(lab?.querySelector('textarea#lab-query')).not.toBeNull();
     expect(lab?.textContent).toContain('without calling an LLM'); // idle empty state
@@ -1444,9 +1448,7 @@ describe('retrieval lab contract', () => {
     });
 
     const retrieveButton = () =>
-      [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
-        button.textContent?.includes('Retrieve'),
-      );
+      document.body.querySelector<HTMLButtonElement>('button[aria-label="Run search"]') ?? undefined;
 
     await act(async () => {
       retrieveButton()?.click();
@@ -1507,9 +1509,7 @@ describe('retrieval lab contract', () => {
     });
 
     const retrieveButton = () =>
-      [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
-        button.textContent?.includes('Retrieve'),
-      );
+      document.body.querySelector<HTMLButtonElement>('button[aria-label="Run search"]') ?? undefined;
 
     await act(async () => {
       retrieveButton()?.click();
@@ -1595,12 +1595,12 @@ describe('AskView refusal/warnings polish', () => {
     const text = document.body.textContent ?? '';
     expect(text).toContain('Refused');
     expect(text).not.toContain('Not checked');
-    expect(text).toContain('Evidence · 0 cited · 2 retrieved');
+    expect(text).toContain('Sources · 0 cited · 2 retrieved');
     expect(text).toContain('retrieval degraded');
     expect(text).toContain('Retry warning: rate limited');
     expect(text).toContain('Retry warning: timeout');
     // Single cycle label (answer card meta) — no duplicate badge.
-    expect(text.match(/3 cycles/g)?.length ?? 0).toBe(1);
+    expect(text.match(/3 search passes/g)?.length ?? 0).toBe(1);
 
     act(() => hostRoot.unmount());
     host.remove();

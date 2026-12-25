@@ -187,7 +187,7 @@ describe('App navigation drawer isolation', () => {
     expect(await screen.findByRole('dialog', { name: 'Evidence lens' })).toBeTruthy();
 
     // Navigate to Ops via dock.
-    fireEvent.click(screen.getByRole('button', { name: 'Ops' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System' }));
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Evidence lens' })).toBeNull();

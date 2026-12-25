@@ -371,6 +371,10 @@ function ChunkCard({
     typeof result.scores?.rrf === 'number' && Number.isFinite(result.scores.rrf)
       ? (result.scores.rrf as number)
       : result.score;
+  const bm25Rank = typeof result.scores?.bm25_rank === 'number' && Number.isFinite(result.scores.bm25_rank) ? Math.round(result.scores.bm25_rank) : null;
+  const denseRank = typeof result.scores?.dense_rank === 'number' && Number.isFinite(result.scores.dense_rank) ? Math.round(result.scores.dense_rank) : null;
+  const hybridRank = Number.isFinite(rank) ? Math.round(rank) : null;
+  const showRankLift = bm25Rank !== null || denseRank !== null;
 
   return (
     <article
@@ -425,8 +429,19 @@ function ChunkCard({
         <HighlightedText text={result.text} query={query} />
       </p>
 
-      {scoreEntries.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-1 border-t border-hairline pt-2">
+      {(showRankLift || scoreEntries.length > 0) ? (
+        <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-hairline pt-2">
+          {showRankLift ? (
+            <span
+              className="inline-flex items-center gap-1 rounded-[5px] border border-accent/20 bg-accent-soft/60 px-1.5 py-[2px] font-mono text-[9.5px] text-accent"
+              title="Why Hybrid Won: rank lift from lexical + dense retrieval into hybrid fusion"
+            >
+              <span className="font-semibold">Why Hybrid Won</span>
+              <span className="text-accent/80">
+                BM25 #{bm25Rank ?? '—'} · Dense #{denseRank ?? '—'} → Hybrid #{hybridRank ?? '—'}
+              </span>
+            </span>
+          ) : null}
           {scoreEntries.map(([key, value]) => (
             <span
               key={key}
@@ -550,15 +565,19 @@ function CitedEvidenceTab({
           <Files className="h-5 w-5 text-ink-faint" strokeWidth={1.6} />
           <p className="text-[12.5px] font-medium text-ink">No cited chunks yet</p>
           <p className="max-w-[15rem] text-[11px] leading-relaxed text-ink-muted">
-            This turn produced no retrievable evidence. Use the Retrieval Lab to inspect raw
+            This turn produced no retrievable evidence. Use Search Inspector to inspect raw
             retrieval for the same question.
           </p>
         </div>
       ) : (
         <div className="flex flex-col gap-3">
-          <section className="flex flex-col gap-2" aria-label="Cited chunks">
+          <p className="text-[10.5px] text-ink-muted">
+            Used top <span className="font-semibold text-ink">{cited.length}</span> cited of{' '}
+            <span className="font-semibold text-ink">{sources.length}</span> retrieved passages.
+          </p>
+          <section className="flex flex-col gap-2" aria-label="Cited sources">
             <p className="flex items-baseline gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
-              Cited
+              Cited sources
               <span className="tabular font-mono text-[10px] normal-case tracking-normal text-accent">
                 {cited.length}
               </span>
@@ -582,7 +601,7 @@ function CitedEvidenceTab({
                   className="h-3 w-3 transition-transform group-open:rotate-180"
                   strokeWidth={2.4}
                 />
-                Retrieved · not cited
+                Retrieved passages · not cited
                 <span className="tabular font-mono text-[10px] normal-case tracking-normal text-ink-muted">
                   {retrievedOnly.length}
                 </span>
@@ -754,7 +773,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
     <div className="flex flex-col gap-3">
       <div className="rounded-md border border-hairline bg-subtle/50 p-2.5">
         <label className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint" htmlFor="lab-query">
-          Raw retrieval
+          Search query
         </label>
         <textarea
           id="lab-query"
@@ -794,6 +813,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
             type="button"
             onClick={() => void run()}
             disabled={state.status === 'loading' || query.trim().length === 0}
+            aria-label="Run search"
             className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[7px] bg-accent px-2.5 text-[11px] font-semibold text-accent-contrast transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
           >
             {state.status === 'loading' ? (
@@ -801,7 +821,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
             ) : (
               <Search className="h-3 w-3" strokeWidth={2.4} />
             )}
-            Retrieve
+            Search
           </button>
         </div>
 
@@ -867,8 +887,8 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
         <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-hairline px-4 py-8 text-center">
           <FlaskConical className="h-5 w-5 text-ink-faint" strokeWidth={1.6} />
           <p className="max-w-[18rem] text-[11px] leading-relaxed text-ink-muted">
-            Run a raw retrieval query to inspect dense, lexical, and{' '}
-            {state.params.rerank === true ? 'reranked' : 'fused'} chunk scores without calling an
+            Run a raw search to inspect dense, lexical, and{' '}
+            {state.params.rerank === true ? 'reranked' : 'fused'} passage scores without calling an
             LLM.
           </p>
         </div>
@@ -886,7 +906,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
             <StatusBadge
               tone={state.results.length > 0 ? 'ok' : 'warn'}
               size="sm"
-              label={`${state.results.length} chunks`}
+              label={`${state.results.length} passages`}
             />
             {state.ms !== null ? (
               <span className="tabular text-[10px] text-ink-muted">{formatMs(state.ms)} round trip</span>
@@ -922,7 +942,7 @@ function RetrievalLabTab({ defaultQuery }: { defaultQuery: string }) {
 
       {state.status === 'done' && state.results.length === 0 ? (
         <p className="rounded-md border border-dashed border-hairline px-3 py-6 text-center text-[11.5px] text-ink-muted">
-          No chunks matched. Try a broader query or raise top_k.
+          No passages matched. Try a broader query or raise top_k.
         </p>
       ) : null}
 
@@ -1122,7 +1142,7 @@ function GuardrailTab({ sampleText }: { sampleText: string }) {
 
       {state.status === 'idle' ? (
         <p className="rounded-md border border-dashed border-hairline px-3 py-5 text-center text-[11px] leading-relaxed text-ink-muted">
-          Runs the same input/output guardrail the query pipeline applies — nothing is sent to an LLM.
+          Runs the same input/output safety check the query pipeline applies — nothing is sent to an LLM.
         </p>
       ) : null}
     </div>
@@ -1134,9 +1154,9 @@ function GuardrailTab({ sampleText }: { sampleText: string }) {
 /* -------------------------------------------------------------------------- */
 
 const TABS: ReadonlyArray<{ id: EvidenceTab; label: string; short: string; icon: LucideIcon }> = [
-  { id: 'cited', label: 'Cited Evidence', short: 'Cited', icon: Files },
-  { id: 'lab', label: 'Retrieval Lab', short: 'Lab', icon: FlaskConical },
-  { id: 'guardrails', label: 'Guardrail Check', short: 'Guards', icon: ShieldCheck },
+  { id: 'cited', label: 'Sources / Answer Breakdown', short: 'Sources', icon: Files },
+  { id: 'lab', label: 'Search Inspector', short: 'Search', icon: FlaskConical },
+  { id: 'guardrails', label: 'Safety Check', short: 'Safety', icon: ShieldCheck },
 ] as const;
 
 export interface EvidenceLensProps {
@@ -1214,7 +1234,7 @@ export function EvidenceLens({
             tabIndex={-1}
             role="dialog"
             aria-modal="true"
-            aria-label="Evidence lens"
+            aria-label="Sources and answer breakdown"
             variants={DRAWER_SLIDE}
             initial="initial"
             animate="animate"
@@ -1226,14 +1246,14 @@ export function EvidenceLens({
             <header className="flex items-start justify-between gap-3 border-b border-hairline px-4 py-3">
               <div className="min-w-0">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
-                  Evidence Lens
+                  Sources
                 </p>
                 <h2 className="truncate text-[15px] font-semibold tracking-[-0.02em] text-ink">
                   {activeTab.label}
                 </h2>
                 {tab === 'cited' ? (
                   <p className="mt-0.5 truncate text-[11px] text-ink-muted">
-                    {plural(sources.length, 'chunk')} · {verification && verification.status !== 'unchecked' ? verificationLabel(verification) : 'not verified'}
+                    {plural(sources.length, 'passage')} · {verification && verification.status !== 'unchecked' ? verificationLabel(verification) : 'not verified'}
                   </p>
                 ) : null}
               </div>
@@ -1241,7 +1261,7 @@ export function EvidenceLens({
                 ref={closeRef}
                 type="button"
                 onClick={onClose}
-                aria-label="Close evidence lens"
+                aria-label="Close sources panel"
                 className="grid h-7 w-7 shrink-0 place-items-center rounded-pill border border-hairline bg-elevated text-ink-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={2.2} />
@@ -1252,7 +1272,7 @@ export function EvidenceLens({
             <div className="border-b border-hairline px-3 py-2">
               <div
                 role="tablist"
-                aria-label="Evidence lens sections"
+                aria-label="Sources and inspection sections"
                 className="flex gap-0.5 rounded-pill bg-subtle p-1"
               >
                 {TABS.map((entry) => {

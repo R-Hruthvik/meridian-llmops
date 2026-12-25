@@ -506,7 +506,7 @@ describe('VaultView catalog', () => {
       (entry) => entry.path === '/v1/documents' && entry.init?.method === 'DELETE',
     );
     expect(call).toBeDefined();
-    expect(document.body.textContent).toContain('Vault cleared');
+    expect(document.body.textContent).toContain('Library cleared');
   });
 
   it('offers the sample corpus when the vault is empty', async () => {

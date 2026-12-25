@@ -181,7 +181,7 @@ describe('FloatingDock', () => {
     );
 
     expect(markup).toContain('aria-current="page"');
-    expect(markup).toContain('aria-label="Ops"');
+    expect(markup).toContain('aria-label="System"');
     expect(markup).toContain('aria-label="Ask"');
     expect(markup).toContain('backdrop-blur-xl');
   });

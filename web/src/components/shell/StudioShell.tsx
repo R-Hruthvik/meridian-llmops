@@ -66,9 +66,9 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: readonly NavItem[] = [
-  { id: 'ask', label: 'Ask', hint: 'Ask the corpus — agentic retrieval', icon: MessagesSquare },
-  { id: 'vault', label: 'Vault', hint: 'Documents, chunks & entities', icon: LibraryBig },
-  { id: 'ops', label: 'Ops', hint: 'Traces, evals & backend health', icon: Gauge },
+  { id: 'ask', label: 'Ask', hint: 'Ask your documents — grounded answers', icon: MessagesSquare },
+  { id: 'vault', label: 'Library', hint: 'Documents, passages & entities', icon: LibraryBig },
+  { id: 'ops', label: 'System', hint: 'Health, traces & review queue', icon: Gauge },
   { id: 'settings', label: 'Settings', hint: 'Providers, keys & tenancy', icon: Settings2 },
 ] as const;
 

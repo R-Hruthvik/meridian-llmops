@@ -25,7 +25,7 @@ export type OpsTab = 'system' | 'review';
 
 export const OPS_TABS: Array<{ id: OpsTab; label: string; hint: string }> = [
   { id: 'system', label: 'System & Index', hint: 'health · stores · reindex · metrics' },
-  { id: 'review', label: 'Review Queue', hint: 'flagged responses waiting on a human' },
+  { id: 'review', label: 'Review Queue', hint: 'flagged answers waiting for human review' },
 ];
 
 function cx(...parts: Array<string | false | null | undefined>): string {
@@ -91,10 +91,10 @@ export function OpsView() {
       >
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.035em] text-ink">
-            Operations
+            System
           </h1>
           <p className="max-w-xl text-[12.5px] leading-relaxed text-ink-muted">
-            Monitor active stores, rebuild indexes, and review flagged RAG responses.
+            Monitor active stores, rebuild indexes, and review flagged answers.
           </p>
         </div>
 
