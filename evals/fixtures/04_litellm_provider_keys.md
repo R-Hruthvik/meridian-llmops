@@ -1,11 +1,9 @@
 # Setting API Keys, Base, Version
-> 原文链接: https://docs.litellm.ai/docs/set_keys
 
 ---
 
 On this page
 
-Copy as Markdown
 
 LiteLLM allows you to specify the following:
 

@@ -22,26 +22,105 @@ logger = logging.getLogger("meridian.gateway.client")
 
 MOCK_PROVIDER = "mock"
 MOCK_MODEL = "deterministic-mock-v1"
+MOCK_REFUSAL_ANSWER = "I don't have enough information in the provided documents to answer that."
 # Source headers are rendered as "[n] (chunk_id: ..., file: ...)" lines in the user message.
 _MOCK_SOURCE_PATTERN = re.compile(r"^\[(\d+)\] \((?:chunk_id: [^,\n]*, )?file: ", re.MULTILINE)
-_MOCK_NO_SOURCES_ANSWER = "Deterministic mock answer."
+_MOCK_SOURCE_BLOCK_PATTERN = re.compile(
+    r"^\[(\d+)\] \((?:chunk_id: [^,\n]*, )?file: [^\n]*\)\n<source_text>\n(.*?)\n</source_text>",
+    re.MULTILINE | re.DOTALL,
+)
+_MOCK_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_MOCK_TOKEN = re.compile(r"[A-Za-z0-9_]+")
+_MOCK_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "i",
+    "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was",
+    "what", "when", "where", "which", "who", "why", "with", "you", "your",
+    "question", "sources", "source", "answer", "explain", "describe",
+}
+
+
+def _mock_extract_sentence(text: str, limit: int = 220) -> str:
+    """Pick one deterministic, readable sentence/span from a source block."""
+    cleaned = " ".join(text.split()).strip()
+    if not cleaned:
+        return ""
+    parts = _MOCK_SENTENCE_SPLIT.split(cleaned, maxsplit=1)
+    sentence = parts[0].strip() if parts and parts[0].strip() else cleaned
+    if len(sentence) > limit:
+        trimmed = sentence[:limit].rsplit(" ", 1)[0].strip()
+        sentence = (trimmed or sentence[:limit].strip()).rstrip(" ,;:") + "..."
+    return sentence
+
+
+def _mock_tokens(text: str) -> set[str]:
+    return {
+        token.lower()
+        for token in _MOCK_TOKEN.findall(text)
+        if len(token) > 2 and token.lower() not in _MOCK_STOP_WORDS
+    }
+
+
+def _mock_has_overlap(question_tokens: set[str], source_tokens: set[str]) -> bool:
+    if not question_tokens:
+        return True
+    if question_tokens & source_tokens:
+        return True
+    # Light stem-like prefix/substring match to avoid false refusals (store/stored/setup/settings).
+    source_prefixes = {token[:3] for token in source_tokens if len(token) >= 3}
+    for token in question_tokens:
+        if len(token) >= 3 and token[:3] in source_prefixes:
+            return True
+        if any(
+            (len(token) >= 3 and len(source) >= 3) and (token in source or source in token)
+            for source in source_tokens
+        ):
+            return True
+    return False
 
 
 def _mock_answer(messages: list[dict[str, str]]) -> str:
-    """Build a deterministic answer that cites the prompt's numbered sources in order."""
+    """Build a deterministic extractive answer from numbered source blocks."""
     text = "\n".join(
         str(message.get("content", ""))
         for message in messages
         if message.get("role") == "user"
     )
+    question_match = re.search(r"Question:\s*(.*?)\n\nSources:", text, re.DOTALL)
+    question = question_match.group(1).strip() if question_match else ""
+    question_tokens = _mock_tokens(question)
+
+    seen: set[str] = set()
+    points: list[str] = []
+    source_text_parts: list[str] = []
+    for match in _MOCK_SOURCE_BLOCK_PATTERN.finditer(text):
+        number = match.group(1)
+        source_text = match.group(2)
+        source_text_parts.append(source_text)
+        if number in seen:
+            continue
+        seen.add(number)
+        sentence = _mock_extract_sentence(source_text)
+        if not sentence:
+            continue
+        points.append(f"- {sentence} [{number}]")
+        if len(points) == 3:
+            break
+
+    if points:
+        if question_tokens:
+            source_tokens = _mock_tokens(" ".join(source_text_parts))
+            if not _mock_has_overlap(question_tokens, source_tokens):
+                return MOCK_REFUSAL_ANSWER
+        return "\n".join(points)
+
+    # Fallback: cite parsed source headers if blocks are malformed but present.
     numbers: list[str] = []
     for match in _MOCK_SOURCE_PATTERN.finditer(text):
         if match.group(1) not in numbers:
             numbers.append(match.group(1))
-    if not numbers:
-        return _MOCK_NO_SOURCES_ANSWER
-    markers = "".join(f"[{number}]" for number in numbers)
-    return f"Deterministic mock answer grounded in the provided sources {markers}."
+    if numbers:
+        return MOCK_REFUSAL_ANSWER
+    return MOCK_REFUSAL_ANSWER
 
 
 def _mock_chunks(answer: str) -> list[str]:

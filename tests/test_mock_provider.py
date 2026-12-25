@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from packages.core.errors import ProviderConfigError
-from services.gateway.client import LiteLLMClient
+from services.gateway.client import MOCK_REFUSAL_ANSWER, LiteLLMClient
 from services.rag_engine import app as app_module
 from services.rag_engine.agent.graph import build_rag_agent_graph
 from tests.fakes import FakeEmbedder
@@ -14,7 +14,7 @@ from tests.fakes import FakeEmbedder
 AUTH = {"X-API-Key": "meridian-test-secret-key-2026"}
 ADMIN_AUTH = {"X-API-Key": "meridian-test-admin-key-2026"}
 MOCK_MODEL = "deterministic-mock-v1"
-MOCK_ANSWER = "Deterministic mock answer grounded in the provided sources [1][2]."
+MOCK_ANSWER = "- Qdrant stores vectors. [1]\n- It also stores payloads. [2]"
 
 
 def _messages() -> list[dict[str, str]]:
@@ -96,21 +96,21 @@ async def test_mock_stream_records_served_state_before_first_chunk():
 
 
 @pytest.mark.asyncio
-async def test_mock_answer_without_sources_uses_the_fallback():
+async def test_mock_answer_without_sources_returns_real_refusal():
     client = LiteLLMClient()
     response = await client.chat_completion(
         [{"role": "user", "content": "Question: anything?\n\nSources:"}], provider="mock"
     )
 
-    assert response["choices"][0]["message"]["content"] == "Deterministic mock answer."
+    assert response["choices"][0]["message"]["content"] == MOCK_REFUSAL_ANSWER
 
 
 @pytest.mark.asyncio
-async def test_mock_answer_with_empty_prompt_uses_the_fallback():
+async def test_mock_answer_with_empty_prompt_returns_real_refusal():
     client = LiteLLMClient()
     response = await client.chat_completion([], provider="mock")
 
-    assert response["choices"][0]["message"]["content"] == "Deterministic mock answer."
+    assert response["choices"][0]["message"]["content"] == MOCK_REFUSAL_ANSWER
 
 
 @pytest.mark.asyncio
@@ -120,7 +120,10 @@ async def test_mock_answer_dedupes_repeated_source_markers():
         {
             "role": "user",
             "content": (
-                "Sources:\n[1] (file: a.md)\n[1] (file: a.md)\n[2] (file: b.md)"
+                "Sources:\n"
+                "[1] (file: a.md)\n<source_text>\nQdrant stores vectors.\n</source_text>\n\n"
+                "[1] (file: a.md)\n<source_text>\nQdrant stores vectors again.\n</source_text>\n\n"
+                "[2] (file: b.md)\n<source_text>\nIt also stores payloads.\n</source_text>"
             ),
         }
     ]
@@ -130,15 +133,15 @@ async def test_mock_answer_dedupes_repeated_source_markers():
 
 
 @pytest.mark.asyncio
-async def test_mock_answer_ignores_bracket_lines_inside_source_text():
+async def test_mock_answer_is_extractive_and_ignores_bracket_lines_inside_source_text():
     client = LiteLLMClient()
     messages = [
         {
             "role": "user",
             "content": (
-                "Question: cite? see [9]\n\nSources:\n"
+                "Question: What is the evidence?\n\nSources:\n"
                 "[1] (file: a.md)\n<source_text>\n"
-                "[7] https://example.com/page\n"
+                "First sentence is the evidence. [7] https://example.com/page\n"
                 "[3] (not a source header)\n"
                 "</source_text>"
             ),
@@ -146,9 +149,7 @@ async def test_mock_answer_ignores_bracket_lines_inside_source_text():
     ]
     response = await client.chat_completion(messages, provider="mock")
 
-    assert response["choices"][0]["message"]["content"] == (
-        "Deterministic mock answer grounded in the provided sources [1]."
-    )
+    assert response["choices"][0]["message"]["content"] == "- First sentence is the evidence. [1]"
 
 
 def test_model_fetch_for_mock_needs_no_key_and_calls_no_network():
@@ -176,12 +177,14 @@ def test_query_with_mock_provider_needs_no_key():
 
     assert response.status_code == 200
     data = response.json()
-    assert data["answer"].startswith("Deterministic mock answer")
+    assert data["answer"].startswith("- ")
+    assert "[1]" in data["answer"]
+    assert "qdrant" in data["answer"].lower()
     assert data["serving_provider"] == "mock"
     assert data["serving_model"] == MOCK_MODEL
+    assert data["preview_mode"] == "extractive_mock"
     assert data["degraded_reason"] is None
     assert data["verified"] is False
-    assert data["verification"]["status"] != "supported"
     assert data["verification"]["status"] == "citations_ok"
     assert data["verification"]["scope"] == "format_and_numeric_consistency"
 
@@ -204,13 +207,58 @@ def test_stream_with_mock_provider_reports_mock_serving_fields():
     ]
     assert len(done_frames) == 1
     payload = done_frames[0]
+    assert payload["answer"].startswith("- ")
+    assert "[1]" in payload["answer"]
     assert payload["serving_provider"] == "mock"
     assert payload["serving_model"] == MOCK_MODEL
+    assert payload["preview_mode"] == "extractive_mock"
     assert payload["degraded_reason"] is None
     assert payload["verified"] is False
-    assert payload["verification"]["status"] != "supported"
     assert payload["verification"]["status"] == "citations_ok"
     assert payload["verification"]["scope"] == "format_and_numeric_consistency"
+
+
+@pytest.mark.asyncio
+async def test_mock_extractive_answer_uses_top_source_sentences():
+    client = LiteLLMClient()
+    messages = [
+        {
+            "role": "user",
+            "content": (
+                "Question: explain setup?\n\nSources:\n"
+                "[1] (file: a.md)\n<source_text>\nInstall the package first. Then run the init command.\n</source_text>\n\n"
+                "[2] (file: b.md)\n<source_text>\nSet the API key in settings.\n</source_text>\n\n"
+                "[3] (file: c.md)\n<source_text>\nRestart the service after saving.\n</source_text>"
+            ),
+        }
+    ]
+    response = await client.chat_completion(messages, provider="mock")
+    answer = response["choices"][0]["message"]["content"]
+
+    assert answer.splitlines() == [
+        "- Install the package first. [1]",
+        "- Set the API key in settings. [2]",
+        "- Restart the service after saving. [3]",
+    ]
+
+
+def test_query_with_mock_provider_refuses_off_topic_question():
+    _ingest()
+    _install_graph()
+
+    response = TestClient(app_module.app).post(
+        "/v1/query",
+        headers=AUTH,
+        json={"query": "What is the capital of France?", "top_k": 3, "max_cycles": 1},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["answer"] == MOCK_REFUSAL_ANSWER
+    assert data["answer_status"] in {"insufficient_context", "refused"}
+    assert data["refusal"] is True or data["answer_status"] == "insufficient_context"
+    assert data["verified"] is False
+    assert "Deterministic mock answer" not in data["answer"]
 
 
 def test_switching_active_provider_to_mock_resolves_the_mock_model():

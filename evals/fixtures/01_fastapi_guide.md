@@ -1,5 +1,4 @@
 # First Steps
-> 原文链接: https://fastapi.tiangolo.com/tutorial/first-steps/
 
 ---
 
