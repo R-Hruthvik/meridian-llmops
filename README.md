@@ -100,19 +100,21 @@ Scanned PDFs use local Tesseract OCR for pages without usable embedded text. The
 
 Known limits: token counts are approximate; guardrails use lexical rules and do not provide general prompt-injection detection; BM25 indexes are in-process and rebuilt from local corpus state as needed; per-process metrics/traces reset on restart. Local or private provider endpoints, including a LiteLLM gateway on localhost, require `ALLOW_PRIVATE_PROVIDER_URLS=true`; link-local and other reserved destinations remain blocked. Remote provider endpoints must use HTTPS.
 
-## Retrieval quality (Stage 3 verified)
+## Retrieval quality (verified on v0.3.1)
 
-Stage 3 verified ablation on 42 answerable cases (same 50-case golden dataset; 8 unanswerable cases excluded from hit/MRR):
+Offline ablation re-run on 42 answerable cases (same 50-case golden dataset; 8 unanswerable cases excluded from hit/MRR) against the v0.3.1 corpus (eval fixtures cleaned of scraped-source header lines):
 
 | Mode | hit@1 | hit@3 | hit@5 | MRR | p50 ms | p95 ms |
 |---|---:|---:|---:|---:|---:|---:|
-| bm25_only | 0.714 | 0.929 | 0.976 | 0.820 | 12.5 | 13.9 |
-| dense_only | 0.643 | 0.881 | 0.929 | 0.756 | 15.4 | 16.2 |
-| hybrid_rrf | 0.786 | 0.952 | 1.000 | 0.873 | 12.0 | 13.6 |
+| bm25_only | 0.619 | 0.905 | 0.952 | 0.769 | 0.11 | 0.12 |
+| dense_only | 0.667 | 0.857 | 0.929 | 0.782 | 7.2 | 8.4 |
+| hybrid_rrf | 0.786 | 0.952 | 1.000 | 0.877 | 8.9 | 10.6 |
 
-`make eval` (50-case gate, `evals/thresholds.json`) passed in Stage 3: hit@5 1.0, mrr 0.873, unanswerable_accuracy 1.0. Artifact: `/tmp/meridian-stage3-v0.3.0/benchmarks/ablation.json`.
+`make eval` (50-case gate, `evals/thresholds.json`) passes on v0.3.1: hit@5 1.0, mrr 0.877, unanswerable_accuracy 1.0. This is separate from `make retrieval-check` (smoke set, 35 indexed points, MRR 0.947). Hybrid RRF beats either single retriever on hit@1 and MRR.
 
-Docker runtime was not verified in Stage 3 (image build was network-blocked in that environment). No mobile/axe audit claims.
+The web UI surfaces Ask, Library, System, and Settings, with Sources / Answer Breakdown, Search Inspector, and Safety Check panels. The `mock` provider is an offline extractive preview (`preview_mode: extractive_mock`): it quotes the top retrieved passages as cited bullets and refuses honestly when context is insufficient. It is not a substitute for a configured real model.
+
+Docker runtime was not verified (image build was network-blocked in the verification environment). No mobile/axe audit claims.
 
 ## Quality and development checks
 
