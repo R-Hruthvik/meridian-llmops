@@ -48,6 +48,8 @@ export interface AskMessage {
   degradedReason: string | null;
   retryWarnings: string[];
   refusal: boolean;
+  /** True when the turn failed because no real LLM provider is configured. */
+  notConfigured: boolean;
   /** True when the SSE transport failed and `POST /v1/query` produced the answer. */
   usedFallback: boolean;
 }
@@ -222,16 +224,6 @@ export function samplePromptsForTitles(
     prompts.push(generic);
   }
   return prompts.slice(0, limit);
-}
-
-/** True when the serving/provider metadata indicates the deterministic mock. */
-export function isMockServing(
-  response: Pick<NormalizedQueryResponse, 'serving' | 'serving_model' | 'serving_provider'> | null | undefined,
-): boolean {
-  if (!response) return false;
-  const provider = (response.serving?.provider ?? response.serving_provider ?? '').toLowerCase();
-  const model = (response.serving?.model ?? response.serving_model ?? '').toLowerCase();
-  return provider === 'mock' || model.startsWith('deterministic-mock');
 }
 
 /* -------------------------------------------------------------------------- */

@@ -110,7 +110,7 @@ export function App() {
     <MotionConfig reducedMotion="user">
       <StudioShell activeView={activeView} onNavigate={setActiveView}>
         <div data-view="ask" hidden={activeView !== 'ask'} className={activeView === 'ask' ? undefined : 'hidden'}>
-          <AskView />
+          <AskView onOpenSettings={() => setActiveView('settings')} />
         </div>
         {activeView !== 'ask' ? (
           <div data-view={activeView}>

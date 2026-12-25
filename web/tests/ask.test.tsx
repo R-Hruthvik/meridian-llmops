@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../src/App';
+import { providerNotConfiguredMessage } from '../src/core/api';
 import { AuthProvider } from '../src/core/auth';
 import { AskView, renderAnswerMarkdown, verificationPillLabel } from '../src/features/ask/AskView';
 import EvidenceLens, {
@@ -26,7 +27,6 @@ import {
   DEFAULT_ASK_CONTROLS,
   documentTitlesFromPayload,
   GENERIC_SAMPLE_PROMPTS,
-  isMockServing,
   samplePromptsForTitles,
   formatMs,
   pluralize,
@@ -413,6 +413,24 @@ describe('wire normalizers', () => {
   });
 });
 
+describe('fail-closed 503 parsing', () => {
+  it('parses provider_not_configured from FastAPI and bare code payloads', () => {
+    expect(
+      providerNotConfiguredMessage({
+        detail: { code: 'provider_not_configured', message: 'No LLM provider is connected.' },
+      }),
+    ).toBe('No LLM provider is connected.');
+    expect(providerNotConfiguredMessage({ code: 'provider_not_configured' })).toBe(
+      'No LLM provider is connected. Connect a model in Settings to generate cited answers.',
+    );
+    expect(providerNotConfiguredMessage('provider_not_configured')).toBe(
+      'No LLM provider is connected. Connect a model in Settings to generate cited answers.',
+    );
+    expect(providerNotConfiguredMessage({ detail: 'upstream crashed' })).toBeNull();
+    expect(providerNotConfiguredMessage(null)).toBeNull();
+  });
+});
+
 /* -------------------------------------------------------------------------- */
 /* Streaming                                                                  */
 /* -------------------------------------------------------------------------- */
@@ -441,6 +459,18 @@ describe('PipelinePulse skipped state', () => {
 
 describe('AskView trust/home polish', () => {
   it('disables send when composer is empty or whitespace', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/v1/settings/llm')
+          ? Response.json({
+              active_provider: 'openai',
+              default_model: 'gpt-4.1-mini',
+              providers_configured: { openai: true },
+            })
+          : Response.json([]),
+      ),
+    );
     act(() => {
       root.render(
         <AuthProvider>
@@ -463,34 +493,136 @@ describe('AskView trust/home polish', () => {
     expect(send()?.disabled).toBe(true);
   });
 
-  it('shows skipped Verify on refusal and Mock simulation badge for mock provider', async () => {
-    const mockEnvelope = {
-      ...ENVELOPE,
-      answer: "I don't have enough context.",
-      refusal: true,
-      answer_status: 'refused',
-      verified: false,
-      serving: { provider: 'mock', model: 'deterministic-mock-v1', fresh: true },
-      serving_provider: 'mock',
-      serving_model: 'deterministic-mock-v1',
-      verification: {
-        status: 'unchecked',
-        scope: 'unchecked',
-        invalid_citations: [],
-        uncited_claims: [],
-        numeric_mismatches: [],
-        unsupported_claims: [],
-        contradictions: [],
-      },
-    };
+  it('renders real serving provenance and never a mock badge', async () => {
     const stream = controlledStream();
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/v1/documents')) {
-        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-      return stream.response;
-    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/v1/settings/llm')) {
+          return Response.json({
+            active_provider: 'openai',
+            default_model: 'gpt-4.1-mini',
+            providers_configured: { openai: true },
+          });
+        }
+        if (url.includes('/v1/documents')) {
+          return Response.json([]);
+        }
+        return stream.response;
+      }),
+    );
+
+    act(() => {
+      root.render(
+        <AuthProvider>
+          <AskView />
+        </AuthProvider>,
+      );
+    });
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Meridian a question"]');
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      if (!textarea) return;
+      const native = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+      native?.set?.call(textarea, 'window?');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const form = textarea?.closest('form');
+    await act(async () => {
+      form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    await act(async () => {
+      stream.send('done', ENVELOPE);
+      stream.close();
+      await tick(120);
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Answer ready');
+    expect(text).toContain('gpt-4.1-mini');
+    expect(text).not.toContain('Offline preview');
+    expect(text).not.toContain('Mock');
+    expect(text).not.toContain('deterministic-mock');
+  });
+
+  it('shows an explicit unconfigured error for 503 provider_not_configured (never Answer ready)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/v1/settings/llm')) {
+          return Response.json({
+            active_provider: 'openai',
+            default_model: 'gpt-4.1-mini',
+            providers_configured: { openai: true },
+          });
+        }
+        if (url.includes('/v1/query/stream')) {
+          return Response.json(
+            {
+              detail: {
+                code: 'provider_not_configured',
+                message: 'No LLM provider is connected. Connect a model in Settings.',
+              },
+            },
+            { status: 503, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 500 });
+      }),
+    );
+
+    act(() => {
+      root.render(
+        <AuthProvider>
+          <AskView />
+        </AuthProvider>,
+      );
+    });
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Meridian a question"]');
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      if (!textarea) return;
+      const native = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+      native?.set?.call(textarea, 'window?');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const form = textarea?.closest('form');
+    await act(async () => {
+      form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await tick(120);
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('No LLM provider connected');
+    expect(text).toContain('Open Settings');
+    expect(text).not.toContain('Answer ready');
+    expect(text).not.toContain('Search complete');
+  });
+
+  it('shows Search complete (not Answer ready) on a real-LLM refusal', async () => {
+    const stream = controlledStream();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/v1/settings/llm')) {
+          return Response.json({
+            active_provider: 'openai',
+            default_model: 'gpt-4.1-mini',
+            providers_configured: { openai: true },
+          });
+        }
+        if (url.includes('/v1/documents')) return Response.json([]);
+        return stream.response;
+      }),
+    );
 
     act(() => {
       root.render(
@@ -514,31 +646,79 @@ describe('AskView trust/home polish', () => {
       form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
 
+    const refusalEnvelope = {
+      ...ENVELOPE,
+      answer: "I don't have enough context.",
+      refusal: true,
+      answer_status: 'refused',
+      verified: false,
+      verification: {
+        status: 'unchecked',
+        scope: 'unchecked',
+        invalid_citations: [],
+        uncited_claims: [],
+        numeric_mismatches: [],
+        unsupported_claims: [],
+        contradictions: [],
+      },
+    };
     await act(async () => {
-      stream.send('done', mockEnvelope);
+      stream.send('done', refusalEnvelope);
       stream.close();
       await tick(120);
     });
 
     const text = document.body.textContent ?? '';
-    expect(text).toContain('Offline preview (extractive mock)');
     expect(text).toContain('Refused');
-    // Pipeline is collapsed after completion; expand to inspect stages.
-    // A refusal turn must not claim "Answer ready" — the pill says the search finished.
+    expect(text).toContain('Search complete');
     expect(text).not.toContain('Answer ready');
-    const traceBtn = [...document.body.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Search complete'));
+    expect(text).not.toContain('Offline preview');
+    const traceBtn = [...document.body.querySelectorAll('button')].find((b) =>
+      (b.textContent ?? '').includes('Search complete'),
+    );
     expect(traceBtn).not.toBeNull();
-    expect(traceBtn?.textContent ?? '').not.toContain('Answer ready');
-    await act(async () => { traceBtn?.click(); await tick(20); });
+    await act(async () => {
+      traceBtn?.click();
+      await tick(20);
+    });
     expect(document.body.textContent).toContain('Verify');
-    // 3 completed stages (Guardrails/Retrieve/Generate); Verify is skipped, not green.
     expect(document.querySelectorAll('.bg-ok-soft').length).toBe(3);
   });
 
-  it('detects mock serving from provider/model', () => {
-    expect(isMockServing({ serving: { provider: 'mock', model: 'x', fresh: true }, serving_provider: 'mock', serving_model: 'x' } as any)).toBe(true);
-    expect(isMockServing({ serving: { provider: 'openai', model: 'deterministic-mock-v1', fresh: true }, serving_provider: 'openai', serving_model: 'deterministic-mock-v1' } as any)).toBe(true);
-    expect(isMockServing({ serving: { provider: 'openai', model: 'gpt-4.1-mini', fresh: true }, serving_provider: 'openai', serving_model: 'gpt-4.1-mini' } as any)).toBe(false);
+  it('renders the unconfigured empty state when no real provider is configured', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/v1/settings/llm')) {
+          return Response.json({
+            active_provider: 'openai',
+            default_model: '',
+            providers_configured: { openai: false, ollama: false },
+          });
+        }
+        if (url.includes('/v1/documents')) return Response.json([]);
+        return new Response('{}', { status: 500 });
+      }),
+    );
+
+    act(() => {
+      root.render(
+        <AuthProvider>
+          <AskView />
+        </AuthProvider>,
+      );
+    });
+
+    await act(async () => {
+      await tick(80);
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('No LLM provider connected');
+    expect(text).toContain('Connect a real model');
+    expect(text).toContain('Open Settings');
+    expect(text).not.toContain('Answer ready');
   });
 });
 
@@ -1042,9 +1222,15 @@ describe('AskView integration', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) =>
-        String(input).includes('/v1/documents')
-          ? Response.json({ documents: [{ id: 'doc_9', title: 'Quarterly Handbook' }] })
-          : stream.response,
+        String(input).includes('/v1/settings/llm')
+          ? Response.json({
+              active_provider: 'openai',
+              default_model: 'gpt-4.1-mini',
+              providers_configured: { openai: true },
+            })
+          : String(input).includes('/v1/documents')
+            ? Response.json({ documents: [{ id: 'doc_9', title: 'Quarterly Handbook' }] })
+            : stream.response,
       ),
     );
 
@@ -1548,9 +1734,15 @@ describe('AskView refusal/warnings polish', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) =>
-        String(input).includes('/v1/documents')
-          ? Response.json({ documents: [] })
-          : stream.response,
+        String(input).includes('/v1/settings/llm')
+          ? Response.json({
+              active_provider: 'openai',
+              default_model: 'gpt-4.1-mini',
+              providers_configured: { openai: true },
+            })
+          : String(input).includes('/v1/documents')
+            ? Response.json({ documents: [] })
+            : stream.response,
       ),
     );
 

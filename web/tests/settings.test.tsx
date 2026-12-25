@@ -382,15 +382,13 @@ describe('settings normalizers', () => {
     expect(reachabilityStatus(undefined, undefined)).toEqual({ tone: 'neutral', label: 'not checked' });
     expect(reachabilityStatus(true, 'reachable')).toEqual({ tone: 'ok', label: 'reachable' });
     expect(reachabilityStatus(false, 'unreachable')).toEqual({ tone: 'fail', label: 'unreachable' });
-    expect(reachabilityStatus(true, 'mock')).toEqual({ tone: 'ok', label: 'mock' });
+    expect(reachabilityStatus(true, 'mock')).toEqual({ tone: 'ok', label: 'reachable' });
   });
 
-  it('includes Mock as an always-configured offline provider card', () => {
+  it('does not offer the removed Mock provider card', () => {
     const providers = normalizeProviders(PROVIDERS_PAYLOAD, normalizeLLMSettings(SETTINGS_PAYLOAD));
-    const mock = providers.find((provider) => provider.id === 'mock');
-    expect(mock).toBeDefined();
-    expect(mock?.label).toBe('Mock');
-    expect(mock?.configured).toBe(true);
+    expect(providers.some((provider) => provider.id === 'mock')).toBe(false);
+    expect(PROVIDERS.some((provider) => provider.id === 'mock')).toBe(false);
   });
 
   it('normalizes both provider inventory shapes into 7 canonical cards', () => {
@@ -411,14 +409,12 @@ describe('settings normalizers', () => {
     expect(fromRecord.find((provider) => provider.id === 'groq')?.configured).toBe(true);
 
     const wrapped = normalizeProviders({ providers: PROVIDERS_PAYLOAD }, null);
-    expect(wrapped.filter((provider) => provider.configured)).toHaveLength(4); // 3 payload + Mock
+    expect(wrapped.filter((provider) => provider.configured)).toHaveLength(3); // 3 payload
 
-    // With no payload, every provider is unconfigured except always-on Mock.
-    expect(
-      normalizeProviders(null, null).every(
-        (provider) => provider.configured === (provider.id === 'mock'),
-      ),
-    ).toBe(true);
+    // With no payload, every canonical provider is unconfigured.
+    expect(normalizeProviders(null, null).every((provider) => provider.configured === false)).toBe(
+      true,
+    );
   });
 
   it('extracts discovered models from either response shape', () => {
@@ -478,14 +474,15 @@ describe('SettingsView', () => {
     const grid = document.querySelector('[aria-label="Provider selector"]');
     expect(grid).not.toBeNull();
     const cards = Array.from(grid?.querySelectorAll('button') ?? []);
-    expect(cards).toHaveLength(8);
+    expect(cards).toHaveLength(PROVIDERS.length); // 7 canonical providers, no Mock
 
     const text = document.body.textContent ?? '';
     expect(text).toContain('Anthropic');
     expect(text).toContain('OpenRouter');
     expect(text).toContain('Ollama');
     expect(text).toContain('active');
-    expect(cards.filter((card) => card.textContent?.includes('Configured')).length).toBe(4);
+    // 3 real providers are configured (OpenAI, Anthropic, Ollama); Mock is gone.
+    expect(cards.filter((card) => card.textContent?.includes('Configured')).length).toBe(3);
 
     const openaiCard = cards.find((button) => button.textContent?.includes('OpenAI'));
     expect(openaiCard?.getAttribute('aria-pressed')).toBe('true');
@@ -691,7 +688,7 @@ describe('SettingsView', () => {
     expect(document.body.textContent).toContain('server key');
   });
 
-  it('shows mock mode as offline/not-used (no red unreachable, no stale base url)', async () => {
+  it('shows the legacy removal notice and drops mock coercion when the backend reports legacy mock', async () => {
     harness.handle(
       defaultRoutes({
         '/v1/settings/llm': () => ({
@@ -704,28 +701,23 @@ describe('SettingsView', () => {
           active_provider_status: 'mock',
           litellm_proxy_reachable: false,
           litellm_proxy_status: 'unreachable',
-          provider_status: {
-            active_provider: 'mock',
-            active_provider_reachable: true,
-            active_provider_status: 'mock',
-            active_provider_via_litellm_proxy: false,
-            litellm_proxy_reachable: false,
-            litellm_proxy_status: 'unreachable',
-          },
+          legacy_provider_removed: 'mock',
         }),
       }),
     );
 
     mount(<SettingsView />);
-    await waitFor(() => document.body.textContent?.includes('LiteLLM proxy · not used') === true, 'mock proxy');
+    await waitFor(
+      () => document.body.textContent?.includes("Legacy 'mock' mode has been removed") === true,
+      'legacy notice',
+    );
 
     const text = document.body.textContent ?? '';
-    expect(text).toContain('LiteLLM proxy · not used');
-    expect(text).not.toContain('LiteLLM proxy · unreachable');
-    expect(text).toContain('offline (no network)');
-    expect(text).not.toContain('http://localhost:3010/v1');
-    expect(text).toContain('deterministic-mock-v1');
-    expect(text).not.toContain('mock-model');
+    expect(text).toContain(
+      "Legacy 'mock' mode has been removed. Select and save a real LLM provider below.",
+    );
+    expect(text).not.toContain('offline (no network)');
+    expect(text).not.toContain('deterministic-mock-v1');
   });
 
   it('treats litellm not_applicable/disabled as not used', async () => {
@@ -743,6 +735,8 @@ describe('SettingsView', () => {
     mount(<SettingsView />);
     await waitFor(() => document.body.textContent?.includes('LiteLLM proxy · not used') === true, 'not applicable');
     expect(document.body.textContent).not.toContain('unreachable');
+    expect(document.body.textContent).not.toContain('offline (no network)');
+    expect(document.body.textContent).not.toContain('deterministic-mock-v1');
   });
 
   it('icon-only settings buttons have aria-labels', async () => {

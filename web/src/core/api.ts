@@ -103,6 +103,79 @@ export class ApiError extends Error {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* LLM status & fail-closed errors                                              */
+/* -------------------------------------------------------------------------- */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function firstString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+  }
+  return null;
+}
+
+/** True when the settings payload lists at least one real provider as configured. */
+export function hasConfiguredRealProvider(settings: unknown): boolean {
+  if (!isRecord(settings)) return false;
+  const configured = settings.providers_configured;
+  if (!isRecord(configured)) return false;
+  return Object.entries(configured).some(([, value]) => value === true || value === 'true');
+}
+
+function errorRecordCandidates(payload: unknown): Array<Record<string, unknown>> {
+  if (!isRecord(payload)) return [];
+  const detail = isRecord(payload.detail) ? payload.detail : null;
+  const error = isRecord(payload.error) ? payload.error : null;
+  const nestedError = error !== null && isRecord(error.detail) ? error.detail : null;
+  return [payload, detail, error, nestedError].filter(
+    (entry): entry is Record<string, unknown> => entry !== null,
+  );
+}
+
+const DEFAULT_NOT_CONFIGURED_MESSAGE =
+  'No LLM provider is connected. Connect a model in Settings to generate cited answers.';
+
+/**
+ * Extract the message of a 503 `provider_not_configured` payload, or null when
+ * the payload is not that contract. Accepts FastAPI's
+ * `{"detail": {"code": ..., "message": ...}}`, a bare code string, and bare SSE
+ * error frames.
+ */
+export function providerNotConfiguredMessage(payload: unknown): string | null {
+  if (typeof payload === 'string') {
+    if (payload.trim() === 'provider_not_configured') return DEFAULT_NOT_CONFIGURED_MESSAGE;
+    try {
+      return providerNotConfiguredMessage(JSON.parse(payload));
+    } catch {
+      return null;
+    }
+  }
+  for (const record of errorRecordCandidates(payload)) {
+    if (firstString(record.code) !== 'provider_not_configured') continue;
+    return (
+      firstString(record.message, record.detail, record.error) ??
+      DEFAULT_NOT_CONFIGURED_MESSAGE
+    );
+  }
+  return null;
+}
+
+/** Fail-closed helper for streaming errors: 503 + provider_not_configured. */
+export function providerNotConfiguredFromError(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 503) return null;
+  const parsed = providerNotConfiguredMessage(error.detail);
+  if (parsed) return parsed;
+  const text = error.detailMessage;
+  if (!text) return null;
+  if (text.includes('provider_not_configured')) return DEFAULT_NOT_CONFIGURED_MESSAGE;
+  if (/provider not configured|no LLM provider/i.test(text)) return text;
+  return null;
+}
+
 /** Pull `detail` out of a failed response without assuming a JSON body. */
 async function readErrorDetail(response: Response): Promise<unknown> {
   try {

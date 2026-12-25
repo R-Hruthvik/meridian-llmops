@@ -122,7 +122,6 @@ export const PROVIDERS: ProviderMeta[] = [
   { id: 'deepseek', label: 'DeepSeek', hint: 'Reasoning models', icon: Cpu },
   { id: 'ollama', label: 'Ollama', hint: 'Local runtime', icon: HardDrive },
   { id: 'custom', label: 'Custom', hint: 'OpenAI-compatible', icon: Plug },
-  { id: 'mock', label: 'Mock', hint: 'Offline · always available', icon: FlaskConical },
 ];
 
 const FALLBACK_META: ProviderMeta = {
@@ -145,8 +144,7 @@ export interface ProviderStatus {
   detail: string | null;
 }
 
-/** Fills the canonical providers (incl. always-available Mock) from either
- *  shape of `/v1/settings/providers`. */
+/** Fills the canonical providers from either shape of `/v1/settings/providers`. */
 export function normalizeProviders(
   raw: unknown,
   settings: LLMSettingsResponse | null = null,
@@ -192,12 +190,7 @@ export function normalizeProviders(
 
   return PROVIDERS.map((meta) => {
     const entry = parsed.get(meta.id);
-    // Mock runs offline with no key: configured by definition, whatever the
-    // providers payload reports.
-    const configured =
-      meta.id === 'mock'
-        ? true
-        : (entry?.configured ?? settings?.providers_configured?.[meta.id] ?? false);
+    const configured = entry?.configured ?? settings?.providers_configured?.[meta.id] ?? false;
     const baseUrl =
       entry?.base_url ??
       (meta.id === 'custom'
@@ -279,6 +272,8 @@ export function normalizeLLMSettings(raw: unknown): LLMSettingsResponse | null {
     active_provider_via_litellm_proxy: providerStatus.active_provider_via_litellm_proxy,
     litellm_proxy_reachable: providerStatus.litellm_proxy_reachable,
     litellm_proxy_status: providerStatus.litellm_proxy_status,
+    legacy_provider_removed: asNullableString(raw['legacy_provider_removed']),
+    migration_warning: asNullableString(raw['migration_warning']),
     provider_status: providerStatus,
   };
 }
@@ -294,7 +289,6 @@ export function reachabilityStatus(
   status: string | null | undefined,
 ): ReachabilityBadge {
   const word = (status ?? '').trim().toLowerCase().replace(/-/g, '_');
-  if (word === 'mock') return { tone: 'ok', label: 'mock' };
   if (word === 'not_applicable' || word === 'disabled' || word === 'not_used') {
     return { tone: 'neutral', label: 'not used' };
   }
@@ -470,14 +464,6 @@ export function initialFor(
     settings?.provider_models?.[provider] ??
     (settings?.active_provider === provider ? settings?.default_model ?? '' : '');
 
-  if (provider === 'mock') {
-    return {
-      base_url: '',
-      model:
-        storedModel === 'mock-model' || !storedModel ? 'deterministic-mock-v1' : storedModel,
-    };
-  }
-
   return {
     base_url: entry?.base_url ?? fromSettings ?? '',
     model: storedModel ?? '',
@@ -561,7 +547,7 @@ function ProviderCard({
           ) : null}
         </span>
         <span id={detailId} className="mt-0.5 block truncate font-mono text-[9px] text-ink-faint">
-          {meta.id === 'mock' ? 'Offline · no network' : (status.base_url ?? meta.hint)}
+          {status.base_url ?? meta.hint}
         </span>
       </span>
 
@@ -695,11 +681,14 @@ export function SettingsView() {
     settings?.active_provider_reachable,
     settings?.active_provider_status,
   );
-  const proxyStatus = settings?.litellm_proxy_status;
-  const mockMode = activeProvider === 'mock' || proxyStatus === 'not_applicable' || proxyStatus === 'disabled';
-  const proxyReach = mockMode
-    ? { tone: 'neutral' as const, label: 'not used' }
-    : reachabilityStatus(settings?.litellm_proxy_reachable, settings?.litellm_proxy_status);
+  const proxyReach = reachabilityStatus(
+    settings?.litellm_proxy_reachable,
+    settings?.litellm_proxy_status,
+  );
+  const legacyNotice =
+    settings?.legacy_provider_removed === 'mock'
+      ? "Legacy 'mock' mode has been removed. Select and save a real LLM provider below."
+      : settings?.migration_warning?.trim() || null;
   const selectedStatus = providers.find((provider) => provider.id === selected) ?? null;
   const selectedMeta = providerMeta(selected);
   const baseline = useMemo(() => initialFor(selected, settings, providers), [selected, settings, providers]);
@@ -926,6 +915,16 @@ export function SettingsView() {
         </div>
       ) : null}
 
+      {legacyNotice ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2.5"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn-ink" strokeWidth={2.2} />
+          <p className="text-[11.5px] leading-relaxed text-warn-ink">{legacyNotice}</p>
+        </div>
+      ) : null}
+
       {/* active configuration + client auth */}
       <div className="grid gap-2.5 xl:grid-cols-[1.25fr_1fr]">
         <motion.section
@@ -946,9 +945,7 @@ export function SettingsView() {
                   </span>
                   <span className="text-ink-faint">·</span>
                   <span className="truncate font-mono text-[12px] text-ink-muted">
-                    {mockMode && (!settings.default_model || settings.default_model === 'mock-model')
-                      ? 'deterministic-mock-v1'
-                      : settings.default_model || 'No model set - choose one below'}
+                    {settings.default_model || 'No model set - choose one below'}
                   </span>
                 </p>
               ) : (
@@ -976,12 +973,10 @@ export function SettingsView() {
               <div className="flex items-baseline justify-between gap-3">
                 <dt className="shrink-0 text-ink-faint">Base URL</dt>
                 <dd className="truncate text-ink-muted">
-                  {mockMode
-                    ? 'offline (no network)'
-                    : settings.base_url || settings.custom_base_url || '—'}
+                  {settings.base_url || settings.custom_base_url || '—'}
                 </dd>
               </div>
-              {settings.litellm_base_url && !mockMode ? (
+              {settings.litellm_base_url ? (
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="shrink-0 text-ink-faint">LiteLLM gateway</dt>
                   <dd className="truncate text-ink-muted">{settings.litellm_base_url}</dd>
@@ -1180,7 +1175,7 @@ export function SettingsView() {
                   <StatusBadge
                     tone="ok"
                     size="sm"
-                    label={selected === 'mock' ? 'Always available' : 'Configured (masked)'}
+                    label="Configured (masked)"
                   />
                 ) : (
                   <StatusBadge tone="neutral" size="sm" label="Not configured" />
@@ -1216,11 +1211,9 @@ export function SettingsView() {
           <Field
             label="API key"
             hint={
-              selected === 'mock'
-                ? 'Mock needs no API key — it runs offline.'
-                : selectedStatus?.configured
-                  ? 'Stored on the server. Leave blank to keep it.'
-                  : 'Paste a key to enable this provider.'
+              selectedStatus?.configured
+                ? 'Stored on the server. Leave blank to keep it.'
+                : 'Paste a key to enable this provider.'
             }
           >
             <div className="relative">
