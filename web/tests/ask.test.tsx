@@ -22,9 +22,11 @@ import PipelinePulse from '../src/features/ask/PipelinePulse';
 import {
   answerStatusRefusal,
   buildRetrievePayload,
+  cleanDocumentTitle,
   DEFAULT_ASK_CONTROLS,
   documentTitlesFromPayload,
   GENERIC_SAMPLE_PROMPTS,
+  isMockServing,
   samplePromptsForTitles,
   formatMs,
   pluralize,
@@ -245,6 +247,27 @@ describe('formatting helpers', () => {
     expect(samplePromptsForTitles(['  ', ''])).toEqual([...GENERIC_SAMPLE_PROMPTS]);
   });
 
+  it('cleans document titles and builds varied, natural prompt cards', () => {
+    expect(cleanDocumentTitle('01 fastapi guide')).toBe('FastAPI guide');
+    expect(cleanDocumentTitle('03_litellm setup')).toBe('LiteLLM setup');
+    expect(cleanDocumentTitle('2 - qdrant notes.pdf')).toBe('Qdrant notes');
+
+    const prompts = samplePromptsForTitles(['01 fastapi guide', '03_litellm setup', '02 qdrant notes']);
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]?.title).toBe('FastAPI guide');
+    expect(prompts[1]?.title).toBe('LiteLLM setup');
+    expect(prompts[2]?.title).toBe('Qdrant notes');
+    // varied templates
+    expect(prompts[0]?.prompt).toContain('overview');
+    expect(prompts[0]?.prompt).toContain('FastAPI guide');
+    expect(prompts[1]?.prompt.toLowerCase()).toContain('compare');
+    expect(prompts[2]?.prompt.toLowerCase()).toContain('setup');
+    // US spelling / no British "Summarise"
+    expect(prompts.map((p) => p.prompt).join(' ')).not.toContain('Summarise');
+    // no robotic repeated pattern
+    expect(new Set(prompts.map((p) => p.prompt)).size).toBe(3);
+  });
+
   it('derives refusal from answer_status and parses retry warnings defensively', () => {
     const refused = normalizeQueryResponse({
       ...ENVELOPE,
@@ -393,6 +416,124 @@ describe('wire normalizers', () => {
 /* -------------------------------------------------------------------------- */
 /* Streaming                                                                  */
 /* -------------------------------------------------------------------------- */
+
+describe('PipelinePulse skipped state', () => {
+  it('renders skipped stage with muted styling and no green check', () => {
+    const html = renderToStaticMarkup(
+      <PipelinePulse
+        stages={[
+          { id: 'guardrail', label: 'Guardrails', status: 'complete', detail: null, ms: 10 },
+          { id: 'retrieval', label: 'Retrieve', status: 'complete', detail: null, ms: 20 },
+          { id: 'generation', label: 'Generate', status: 'complete', detail: null, ms: 30 },
+          { id: 'verification', label: 'Verify', status: 'skipped', detail: 'skipped', ms: null },
+        ]}
+        streaming={false}
+        startedAt={null}
+        elapsedMs={100}
+      />,
+    );
+    expect(html).toContain('Verify');
+    expect(html).toContain('text-ink-faint');
+    const okCount = (html.match(/bg-ok-soft/g) || []).length;
+    expect(okCount).toBe(3);
+  });
+});
+
+describe('AskView trust/home polish', () => {
+  it('disables send when composer is empty or whitespace', () => {
+    act(() => {
+      root.render(
+        <AuthProvider>
+          <AskView />
+        </AuthProvider>,
+      );
+    });
+    const send = () => document.querySelector<HTMLButtonElement>('button[aria-label="Ask Meridian"]');
+    expect(send()).not.toBeNull();
+    expect(send()?.disabled).toBe(true);
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Meridian a question"]');
+    expect(textarea).not.toBeNull();
+    act(() => {
+      if (!textarea) return;
+      const native = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+      native?.set?.call(textarea, '   ');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(send()?.disabled).toBe(true);
+  });
+
+  it('shows skipped Verify on refusal and Mock simulation badge for mock provider', async () => {
+    const mockEnvelope = {
+      ...ENVELOPE,
+      answer: "I don't have enough context.",
+      refusal: true,
+      answer_status: 'refused',
+      verified: false,
+      serving: { provider: 'mock', model: 'deterministic-mock-v1', fresh: true },
+      serving_provider: 'mock',
+      serving_model: 'deterministic-mock-v1',
+      verification: {
+        status: 'unchecked',
+        scope: 'unchecked',
+        invalid_citations: [],
+        uncited_claims: [],
+        numeric_mismatches: [],
+        unsupported_claims: [],
+        contradictions: [],
+      },
+    };
+    const stream = controlledStream();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/v1/documents')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return stream.response;
+    }));
+
+    act(() => {
+      root.render(
+        <AuthProvider>
+          <AskView />
+        </AuthProvider>,
+      );
+    });
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Meridian a question"]');
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      if (!textarea) return;
+      const native = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+      native?.set?.call(textarea, 'off topic?');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const form = textarea?.closest('form');
+    await act(async () => {
+      form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    await act(async () => {
+      stream.send('done', mockEnvelope);
+      stream.close();
+      await tick(120);
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Mock · offline simulation');
+    expect(text).toContain('Refused');
+    expect(text).toContain('Verify');
+    // 3 completed stages (Guardrails/Retrieve/Generate); Verify is skipped, not green.
+    expect(document.querySelectorAll('.bg-ok-soft').length).toBe(3);
+  });
+
+  it('detects mock serving from provider/model', () => {
+    expect(isMockServing({ serving: { provider: 'mock', model: 'x', fresh: true }, serving_provider: 'mock', serving_model: 'x' } as any)).toBe(true);
+    expect(isMockServing({ serving: { provider: 'openai', model: 'deterministic-mock-v1', fresh: true }, serving_provider: 'openai', serving_model: 'deterministic-mock-v1' } as any)).toBe(true);
+    expect(isMockServing({ serving: { provider: 'openai', model: 'gpt-4.1-mini', fresh: true }, serving_provider: 'openai', serving_model: 'gpt-4.1-mini' } as any)).toBe(false);
+  });
+});
 
 describe('useAskStream', () => {
   it('folds SSE frames into a completed turn', async () => {
@@ -1042,7 +1183,7 @@ describe('component rendering', () => {
     );
     expect(markup).toContain('show their work');
     expect(markup).toContain('aria-label="Ask Meridian a question"');
-    expect(markup).toContain('5 chunks');
+    expect(markup).toContain('Fast');
     expect(markup).toContain('Corpus overview');
     expect(markup).toContain('Ask Meridian a question');
   });
