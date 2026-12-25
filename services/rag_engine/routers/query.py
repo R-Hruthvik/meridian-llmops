@@ -442,6 +442,7 @@ def _build_query_response(
     timings_ms["total"] = elapsed_ms
     provider_value = final_state.get("serving_provider")
     model_value = final_state.get("serving_model")
+    preview_mode = "extractive_mock" if provider_value == "mock" else None
     if final_state.get("is_refusal", False):
         provider_value, model_value = None, None
     llm_served = bool(provider_value and model_value)
@@ -466,6 +467,7 @@ def _build_query_response(
             model=model_value,
             fresh=llm_served,
         ),
+        preview_mode=preview_mode,
         degraded_reason=degraded_reason,
         retry_warnings=retry_warnings,
         answer_status=final_state.get("answer_status", "answered"),

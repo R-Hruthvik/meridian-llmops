@@ -1,5 +1,4 @@
 # Local Quickstart
-> 原文链接: https://qdrant.tech/documentation/quickstart/
 
 ---
 
