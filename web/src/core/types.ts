@@ -218,5 +218,9 @@ export interface LLMSettingsResponse {
   litellm_proxy_reachable?: boolean | null;
   /** `not_applicable` / `disabled` when the active provider does not use LiteLLM. */
   litellm_proxy_status?: string | null;
+  /** Legacy marker from pre-removal deployments: set when the removed preview provider was active. */
+  legacy_provider_removed?: string | null;
+  /** Optional migration warning surfaced by the gateway. */
+  migration_warning?: string | null;
   provider_status?: LLMProviderReachability | null;
 }

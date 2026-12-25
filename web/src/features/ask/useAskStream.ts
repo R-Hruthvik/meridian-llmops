@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { ApiError, apiFetch, streamQuery } from '../../core/api';
+import { ApiError, apiFetch, providerNotConfiguredFromError, providerNotConfiguredMessage, streamQuery } from '../../core/api';
 import { useAuth } from '../../core/auth';
 import type { QueryRequest, QueryResponse } from '../../core/types';
 import {
@@ -186,6 +186,7 @@ function createAssistantMessage(id: string, startedAt: number): AskMessage {
     degradedReason: null,
     retryWarnings: [],
     refusal: false,
+    notConfigured: false,
     usedFallback: false,
   };
 }
@@ -241,6 +242,7 @@ export function useAskStream(): UseAskStreamResult {
         degradedReason: null,
         retryWarnings: [],
         refusal: false,
+        notConfigured: false,
         usedFallback: false,
       };
 
@@ -259,6 +261,7 @@ export function useAskStream(): UseAskStreamResult {
         sawToken: false,
         failure: null as Error | null,
         errorMessage: null as string | null,
+        notConfigured: null as string | null,
       };
 
       const setStages = (updater: (stages: PipelineStage[]) => PipelineStage[]) => {
@@ -391,8 +394,10 @@ export function useAskStream(): UseAskStreamResult {
 
         if (ERROR_EVENTS.has(name)) {
           const message = asString(payload.detail ?? payload.message ?? payload.error, 'Stream error');
+          const notConfigured = providerNotConfiguredMessage(payload);
           stream.failure = new Error(message);
-          stream.errorMessage = message;
+          stream.errorMessage = notConfigured ?? message;
+          stream.notConfigured = notConfigured;
           patch(assistantId, (current) => ({
             ...current,
             status: 'error',
@@ -492,7 +497,13 @@ export function useAskStream(): UseAskStreamResult {
           signal: controller.signal,
           onEvent: handleEvent,
           onError: (error) => {
-            stream.failure = error;
+            const notConfigured = providerNotConfiguredFromError(error);
+            if (notConfigured) {
+              stream.notConfigured = notConfigured;
+              stream.errorMessage = notConfigured;
+            } else {
+              stream.failure = error;
+            }
           },
         });
 
@@ -502,7 +513,12 @@ export function useAskStream(): UseAskStreamResult {
         }
 
         if (stream.errorMessage !== null) {
-          finish('error');
+          finish(
+            'error',
+            stream.notConfigured
+              ? { error: stream.errorMessage, notConfigured: true }
+              : undefined,
+          );
           return;
         }
 
@@ -541,6 +557,22 @@ export function useAskStream(): UseAskStreamResult {
         } catch (error) {
           if (controller.signal.aborted) {
             markAborted();
+            return;
+          }
+          const notConfigured = providerNotConfiguredFromError(error);
+          if (notConfigured) {
+            patch(assistantId, (current) => ({
+              ...current,
+              status: 'error',
+              error: notConfigured,
+              notConfigured: true,
+              completedAt: Date.now(),
+              pipeline: current.pipeline.map((stage) =>
+                stage.status === 'active' || stage.status === 'failed'
+                  ? { ...stage, status: 'pending', detail: null }
+                  : stage,
+              ),
+            }));
             return;
           }
           const rawMessage =

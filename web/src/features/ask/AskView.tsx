@@ -40,7 +40,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import { StatusBadge } from '../../components/shell/StatusBadge';
-import { apiFetch } from '../../core/api';
+import { apiFetch, hasConfiguredRealProvider } from '../../core/api';
 import SpotlightCard from '../../components/ui/SpotlightCard';
 import { useAuth } from '../../core/auth';
 import {
@@ -63,7 +63,6 @@ import {
   documentTitlesFromPayload,
   formatMs,
   GENERIC_SAMPLE_PROMPTS,
-  isMockServing,
   pluralize,
   samplePromptsForTitles,
   type AskControls,
@@ -769,6 +768,7 @@ interface AssistantTurnProps {
   message: AskMessage;
   onCitation: (messageId: string, citation: number) => void;
   onOpenLens: (messageId: string, tab: EvidenceTab) => void;
+  onOpenSettings: () => void;
 }
 
 /** Ask's pill names what was actually checked; the lens keeps the full scope. */
@@ -779,7 +779,12 @@ export function verificationPillLabel(verification: VerificationSummary | null):
   return `${label} · format/numeric`;
 }
 
-function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) {
+function AssistantTurn({
+  message,
+  onCitation,
+  onOpenLens,
+  onOpenSettings,
+}: AssistantTurnProps) {
   const response: QueryResponse | null = message.response;
   const sources: SearchResult[] =
     message.sources.length > 0 ? message.sources : (response?.source_chunks ?? []);
@@ -798,7 +803,6 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
     message.retryWarnings.length > 0
       ? message.retryWarnings
       : (response?.retry_warnings ?? []);
-  const mockServing = isMockServing(message.response);
   const verifySkipped =
     !streaming &&
     message.status === 'complete' &&
@@ -841,7 +845,7 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
               )}
               aria-hidden="true"
             />
-            <span>{refusalKind ? 'Search complete' : 'Answer ready'}</span>
+            <span>{message.status === 'error' ? 'Failed' : refusalKind ? 'Search complete' : 'Answer ready'}</span>
             <span className="tabular text-ink-faint">{formatMs(latency ?? response?.execution_time_ms ?? 0)}</span>
             <span className="text-ink-faint">{traceOpen ? '▾' : '▸'}</span>
           </button>
@@ -862,9 +866,6 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
 
       <div className="rounded-lg border border-hairline bg-elevated p-4 shadow-hairline sm:p-5">
         <div className="mb-3 flex flex-wrap items-center gap-1.5">
-          {mockServing ? (
-            <StatusBadge tone="warn" size="sm" label="Offline preview (extractive mock)" />
-          ) : null}
           {refusalKind === 'refused' ? (
             <StatusBadge tone="fail" size="sm" label="Refused" />
           ) : refusalKind === 'insufficient' ? (
@@ -937,7 +938,19 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
           )}
         </div>
 
-        {message.error ? (
+        {message.notConfigured ? (
+          <div className="mt-3 rounded-lg border border-warn/30 bg-warn-soft p-3">
+            <p className="text-[12px] font-semibold text-ink">No LLM provider connected</p>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-ink-muted">{message.error}</p>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-pill bg-accent px-2.5 text-[10.5px] font-semibold text-accent-contrast transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              Open Settings
+            </button>
+          </div>
+        ) : message.error ? (
           <p className="mt-3 rounded-[7px] border border-fail/30 bg-fail-soft px-2.5 py-1.5 text-[11.5px] text-fail-ink">
             {message.error}
           </p>
@@ -1000,10 +1013,39 @@ function LensButton({
 }
 
 /* -------------------------------------------------------------------------- */
+/* Unconfigured empty state                                                     */
+/* -------------------------------------------------------------------------- */
+
+function UnconfiguredBanner({ onOpenSettings }: { onOpenSettings: () => void }) {
+  return (
+    <div
+      role="status"
+      className="flex flex-col gap-3 rounded-lg border border-warn/30 bg-warn-soft/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="min-w-0">
+        <p className="text-[13px] font-semibold text-ink">No LLM provider connected</p>
+        <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
+          Connect a real model (Ollama, LiteLLM, OpenAI, Groq, OpenRouter, or custom
+          OpenAI-compatible URL) in Settings to generate cited answers. Document upload and
+          raw search still work without a model.
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={onOpenSettings}
+        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill bg-accent px-3 text-[11px] font-semibold text-accent-contrast shadow-hairline transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      >
+        Open Settings
+      </button>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /* Ask view                                                                   */
 /* -------------------------------------------------------------------------- */
 
-export function AskView() {
+export function AskView({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const { tenantId } = useAuth();
   const { messages, isStreaming, submit, abort, reset } = useAskStream();
 
@@ -1012,6 +1054,31 @@ export function AskView() {
   const [samplePrompts, setSamplePrompts] = useState<readonly SamplePrompt[]>(
     GENERIC_SAMPLE_PROMPTS,
   );
+  const [llmReadiness, setLlmReadiness] = useState<'loading' | 'configured' | 'unconfigured'>(
+    'loading',
+  );
+
+  /* Probe the gateway once: without a real provider, Ask must say so instead of
+     failing silently on the first submit. A failed probe stays "loading" (unknown)
+     so a transient settings outage never claims the gateway is unconfigured. */
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    apiFetch<unknown>('/v1/settings/llm', { signal: controller.signal })
+      .then((raw) => {
+        if (cancelled) return;
+        setLlmReadiness(hasConfiguredRealProvider(raw) ? 'configured' : 'unconfigured');
+      })
+      .catch(() => {
+        /* unknown — keep the loading state */
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [tenantId]);
+
+  const openSettings = onOpenSettings ?? (() => {});
 
   /* Welcome cards follow the loaded corpus when Vault titles are available;
      any failure leaves the generic prompts in place. */
@@ -1154,6 +1221,11 @@ export function AskView() {
 
   return (
     <div className="relative">
+      {llmReadiness === 'unconfigured' ? (
+        <div className="mx-auto w-full max-w-3xl px-4 pt-4">
+          <UnconfiguredBanner onOpenSettings={openSettings} />
+        </div>
+      ) : null}
       {!hasThread ? (
         <Hero
           composer={composer}
@@ -1197,6 +1269,7 @@ export function AskView() {
                   message={message}
                   onCitation={handleCitation}
                   onOpenLens={(messageId, tab) => openLens(messageId, tab)}
+                  onOpenSettings={openSettings}
                 />
               ),
             )}
