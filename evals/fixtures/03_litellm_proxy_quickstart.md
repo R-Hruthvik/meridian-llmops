@@ -1,11 +1,9 @@
 # Quickstart
-> 原文链接: https://docs.litellm.ai/docs/proxy/docker_quick_start
 
 ---
 
 On this page
 
-Copy as Markdown
 
 LiteLLM ships as a ready-to-run gateway. You start it with one command (or one click), then do everything else in your browser: connect providers, add models, create keys, and send test requests from the built-in Admin UI. No config files are required for this guide.
 
