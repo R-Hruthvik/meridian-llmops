@@ -35,6 +35,7 @@ const STAGE_TONE: Record<PipelineStageStatus, { ring: string; text: string; labe
   complete: { ring: 'border-ok/40 bg-ok-soft text-ok-ink', text: 'text-ok-ink', label: 'text-ink-muted' },
   failed: { ring: 'border-fail/40 bg-fail-soft text-fail-ink', text: 'text-fail-ink', label: 'text-fail-ink' },
   aborted: { ring: 'border-warn/40 bg-warn-soft text-warn-ink', text: 'text-warn-ink', label: 'text-warn-ink' },
+  skipped: { ring: 'border-hairline bg-subtle text-ink-faint', text: 'text-ink-faint', label: 'text-ink-faint' },
 };
 
 function StageNode({ stage, index }: { stage: PipelineStage; index: number }) {
@@ -53,7 +54,7 @@ function StageNode({ stage, index }: { stage: PipelineStage; index: number }) {
           <Check className="h-[9px] w-[9px]" strokeWidth={3.2} />
         ) : stage.status === 'failed' ? (
           <X className="h-[9px] w-[9px]" strokeWidth={3.2} />
-        ) : stage.status === 'aborted' ? (
+        ) : stage.status === 'aborted' || stage.status === 'skipped' ? (
           <Minus className="h-[9px] w-[9px]" strokeWidth={3.2} />
         ) : stage.status === 'active' ? (
           <>
@@ -138,7 +139,7 @@ export function PipelinePulse({
                 aria-hidden="true"
                 className={cx(
                   'h-px w-2.5 rounded-full transition-colors',
-                  stage.status === 'pending'
+                  stage.status === 'pending' || stage.status === 'skipped'
                     ? 'bg-hairline'
                     : stage.status === 'aborted'
                       ? 'bg-warn/40'
