@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-25
+
+### Changed
+
+- Bumped package version to 0.3.1.
+- Mock provider is now a deterministic extractive preview: it returns cited bullets built from the top retrieved passages, refuses when context is insufficient, and reports `preview_mode: extractive_mock` (canonical model `deterministic-mock-v1`, no base URL).
+- Ops/health reporting is truthful in embedded mode: `qdrant_local` reports `embedded (qdrant_local)` (no localhost probe), LiteLLM is `not_applicable` when the mock/direct provider is active, and the relational endpoint is redacted to `sqlite (local)`.
+- Web UI polish: modal/drawer lifecycle hardening (close on navigate, scroll lock, focus trap), answer-first layout with collapsed trace, depth presets, product naming (Library, System, Sources / Answer Breakdown, Search Inspector, Safety Check), citation proof popover with hybrid rank-lift, and a corrected refusal trace label.
+- Eval fixtures cleaned of scraped-source header lines; all 3 ablation modes re-run on this corpus (hybrid RRF hit@5 1.0, MRR 0.877).
+
+### Notes
+
+- Docker runtime still not verified (build network-blocked in the verification environment). No mobile/axe audit claims.
+
 ## [0.3.0] - 2026-12-24
 
 ### Changed
@@ -28,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker Compose for Qdrant, ingestion and evaluation scripts.
 - Documentation: README, runbook, ADRs.
 
-[Unreleased]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/R-Hruthvik/meridian-llmops/releases/tag/v0.1.0
