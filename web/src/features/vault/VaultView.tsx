@@ -75,6 +75,10 @@ export function normalizeFormat(value: string | undefined | null): string {
   return cleaned.slice(0, 8) || 'doc';
 }
 
+function sortDocuments(docs: DocumentSummary[]): DocumentSummary[] {
+  return [...docs].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
 /** Accepts `DocumentSummary[]` or `{ documents | items | results | data: [...] }`. */
 export function normalizeDocuments(raw: unknown): DocumentSummary[] {
   const list = Array.isArray(raw)
@@ -87,34 +91,36 @@ export function normalizeDocuments(raw: unknown): DocumentSummary[] {
         }, [])
       : [];
 
-  return list.flatMap((item): DocumentSummary[] => {
-    if (!isRecord(item)) return [];
-    const id = asString(item.id ?? item.document_id ?? item.doc_id);
-    if (!id) return [];
+  return sortDocuments(
+    list.flatMap((item): DocumentSummary[] => {
+      if (!isRecord(item)) return [];
+      const id = asString(item.id ?? item.document_id ?? item.doc_id);
+      if (!id) return [];
 
-    const metadata = isRecord(item.metadata) ? item.metadata : {};
-    const createdAt = item.created_at ?? item.createdAt ?? metadata['created_at'];
+      const metadata = isRecord(item.metadata) ? item.metadata : {};
+      const createdAt = item.created_at ?? item.createdAt ?? metadata['created_at'];
 
-    return [
-      {
-        id,
-        title: asString(item.title ?? item.name ?? item.filename, 'Untitled document'),
-        format: asString(item.format ?? item.file_type ?? item.type, 'doc'),
-        source: asString(item.source ?? item.uri ?? item.path, 'Uploaded file'),
-        chunk_count: toCount(item.chunk_count ?? item.chunks ?? item.num_chunks),
-        entity_count: toCount(
-          item.entities_count ?? item.entity_count ?? metadata['entities_count'],
-        ),
-        char_count: toCount(item.char_count ?? metadata['char_count']),
-        size_bytes: toCount(
-          item.size_bytes ?? item.size ?? item.file_size ?? metadata['size_bytes'] ?? metadata['size'],
-        ),
-        tenant_id: asString(item.tenant_id ?? metadata['tenant_id']),
-        created_at: typeof createdAt === 'string' ? createdAt : undefined,
-        metadata,
-      },
-    ];
-  });
+      return [
+        {
+          id,
+          title: asString(item.title ?? item.name ?? item.filename, 'Untitled document'),
+          format: asString(item.format ?? item.file_type ?? item.type, 'doc'),
+          source: asString(item.source ?? item.uri ?? item.path, 'Uploaded file'),
+          chunk_count: toCount(item.chunk_count ?? item.chunks ?? item.num_chunks),
+          entity_count: toCount(
+            item.entities_count ?? item.entity_count ?? metadata['entities_count'],
+          ),
+          char_count: toCount(item.char_count ?? metadata['char_count']),
+          size_bytes: toCount(
+            item.size_bytes ?? item.size ?? item.file_size ?? metadata['size_bytes'] ?? metadata['size'],
+          ),
+          tenant_id: asString(item.tenant_id ?? metadata['tenant_id']),
+          created_at: typeof createdAt === 'string' ? createdAt : undefined,
+          metadata,
+        },
+      ];
+    }),
+  );
 }
 
 function formatCount(value: number): string {
@@ -801,7 +807,7 @@ export function VaultView() {
         >
           <div className="relative min-w-[13rem] flex-1">
             <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint"
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
               strokeWidth={2.2}
             />
             <input

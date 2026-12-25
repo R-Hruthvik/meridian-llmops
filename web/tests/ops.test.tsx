@@ -1150,3 +1150,34 @@ describe('OpsView', () => {
     expect(document.querySelector('#ops-tab-review')?.getAttribute('aria-selected')).toBe('true');
   });
 });
+
+describe('lane 5 ops polish', () => {
+  it('uses updated ops copy with no stale extraction/knowledge-graph text', async () => {
+    mount(<OpsView />);
+    await waitFor(() => document.body.textContent?.includes('Operations') === true, 'ops header');
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Monitor active stores, rebuild indexes, and review flagged RAG responses.');
+    expect(text).not.toContain('Watch the stores, rebuild the index, and settle the extractions');
+    expect(text.toLowerCase()).not.toContain('knowledge graph');
+    expect(text).not.toMatch(/\bextractions\b/i);
+  });
+
+  it('uses updated review queue description with no stale copy', async () => {
+    mount(<ReviewQueuePanel />);
+    await waitFor(() => document.body.textContent?.includes('Review queue') === true, 'review queue');
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Flagged or low-confidence RAG responses waiting for human review.');
+    expect(text.toLowerCase()).not.toContain('knowledge graph');
+    expect(text).not.toMatch(/\bextractions\b/i);
+  });
+
+  it('renders a 3-column index store grid at >=900px and pluralizes collections', async () => {
+    mount(<IndexTelemetryPanel />);
+    await waitFor(() => document.body.textContent?.includes('Qdrant') === true, 'index cards');
+    const grid = container.querySelector('.group.grid');
+    expect(grid?.className).toContain('grid-cols-1');
+    expect(grid?.className).toContain('min-[900px]:grid-cols-3');
+    expect(grid?.className).not.toContain('xl:grid-cols-4');
+    expect(document.body.textContent).toContain('Read live from Qdrant (2 collections).');
+  });
+});

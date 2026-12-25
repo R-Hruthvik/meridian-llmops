@@ -112,6 +112,22 @@ export function normalizeChunkPage(raw: unknown, fallbackDocumentId: string): Ch
 
 const PAGE_SIZES = [25, 50, 100] as const;
 
+function sanitizeHeading(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const cleaned = value
+    .replace(/\s*\[¶\]\([^)]*\)/g, '')
+    .replace(/\\([.()[\]{}*_#`>-])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || null;
+}
+
+function stripPermaLinks(text: string): string {
+  return text
+    .replace(/\s*\[¶\]\([^)]*\)/g, '')
+    .replace(/\\([.()[\]{}*_#`>-])/g, '$1');
+}
+
 /* -------------------------------------------------------------------------- */
 /* Props                                                                      */
 /* -------------------------------------------------------------------------- */
@@ -157,6 +173,7 @@ function ChunkCard({
   onCopy: (chunk: ChunkItem) => void;
 }) {
   const page = typeof chunk.metadata['page'] === 'number' ? chunk.metadata['page'] : null;
+  const heading = sanitizeHeading(chunk.section_heading);
 
   return (
     <motion.li
@@ -169,9 +186,9 @@ function ChunkCard({
           <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-[5px] border border-hairline bg-subtle px-1 font-mono text-[9.5px] font-semibold tabular text-ink-muted">
             #{chunk.chunk_index}
           </span>
-          {chunk.section_heading ? (
+          {heading ? (
             <span className="min-w-0 truncate text-[11px] font-medium text-ink-muted">
-              {chunk.section_heading}
+              {heading}
             </span>
           ) : (
             <span className="text-[11px] italic text-ink-faint">no heading</span>
@@ -198,9 +215,15 @@ function ChunkCard({
         </button>
       </div>
 
-      <p className="mt-1.5 whitespace-pre-wrap break-words text-[12px] leading-[1.65] text-ink">
-        {chunk.text || <span className="italic text-ink-faint">empty chunk</span>}
-      </p>
+      <div className="mt-2 flex items-center gap-2">
+        <span className="inline-flex items-center rounded-[5px] border border-hairline bg-subtle/70 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
+          Raw chunk text
+        </span>
+      </div>
+
+      <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.7] text-ink">
+        {chunk.text ? stripPermaLinks(chunk.text) : <span className="italic text-ink-faint">empty chunk</span>}
+      </pre>
 
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[9.5px] text-ink-faint">
         <span className="max-w-[14rem] truncate">{chunk.id}</span>
@@ -379,7 +402,7 @@ export function ChunkDrawer({
             animate="animate"
             exit="exit"
             transition={SPRING_GENTLE}
-            className="absolute inset-y-0 right-0 flex w-full max-w-[560px] flex-col border-l border-hairline bg-elevated/95 shadow-palette backdrop-blur-2xl"
+            className="absolute inset-y-0 right-0 flex w-[min(560px,92vw)] max-[639px]:w-[100vw] flex-col border-l border-hairline bg-elevated/95 shadow-palette backdrop-blur-2xl"
           >
             {/* header */}
             <header className="flex items-start justify-between gap-3 border-b border-hairline px-4 py-3">
@@ -476,7 +499,7 @@ export function ChunkDrawer({
             <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline bg-subtle/60 px-3 py-2">
               <div className="flex items-center gap-1.5">
                 <StatusBadge
-                  tone={state.status === 'error' ? 'fail' : state.status === 'ready' ? 'ok' : 'neutral'}
+                  tone={state.status === 'error' ? 'fail' : 'neutral'}
                   size="sm"
                   label={
                     state.status === 'ready'

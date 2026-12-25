@@ -998,7 +998,7 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
             initial="initial"
             animate="animate"
             exit="exit"
-            className="group grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4"
+            className="group grid gap-2.5 grid-cols-1 min-[900px]:grid-cols-3"
           >
             {!index ? (
               <p
@@ -1011,7 +1011,7 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
               </p>
             ) : null}
             {!index
-              ? [0, 1, 2, 3].map((key) => (
+              ? [0, 1, 2].map((key) => (
                   <div
                     key={key}
                     aria-hidden="true"
@@ -1039,7 +1039,7 @@ export function IndexTelemetryPanel({ className, onRebuilt }: IndexTelemetryPane
                       label: name,
                       value: index.vector.points_per_collection[name] ?? 0,
                     }))}
-                    detail={index.vector.detail}
+                    detail={`Read live from Qdrant (${index.vector.collections.length} ${index.vector.collections.length === 1 ? 'collection' : 'collections'}).`}
                   />,
                   <BackendCard
                     key="lexical"

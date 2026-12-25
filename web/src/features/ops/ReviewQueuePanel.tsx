@@ -753,8 +753,7 @@ export function ReviewQueuePanel({ className, onStats, onExported }: ReviewQueue
             Review queue
           </h2>
           <p className="mt-0.5 max-w-lg text-[11.5px] leading-relaxed text-ink-muted">
-            Low-confidence extractions that need a human decision before they reach the knowledge
-            graph.
+            Flagged or low-confidence RAG responses waiting for human review.
           </p>
         </div>
 
