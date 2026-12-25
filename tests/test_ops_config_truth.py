@@ -127,7 +127,7 @@ def test_legacy_mock_settings_are_ignored_without_crash(runtime_client_and_state
     assert body["active_provider"] is None
     assert body["default_model"] is None
     assert body["legacy_provider_removed"] == "mock"
-    assert body["llm_config_warning"] == _state.LEGACY_MOCK_REMOVED_MESSAGE
+    assert body["llm_config_warning"] == _state.LEGACY_PROVIDER_REMOVED_MESSAGE
     assert "localhost:3010" not in json.dumps(body)
 
 
