@@ -524,8 +524,11 @@ describe('AskView trust/home polish', () => {
     expect(text).toContain('Offline preview (extractive mock)');
     expect(text).toContain('Refused');
     // Pipeline is collapsed after completion; expand to inspect stages.
-    const traceBtn = [...document.body.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Answer ready'));
+    // A refusal turn must not claim "Answer ready" — the pill says the search finished.
+    expect(text).not.toContain('Answer ready');
+    const traceBtn = [...document.body.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Search complete'));
     expect(traceBtn).not.toBeNull();
+    expect(traceBtn?.textContent ?? '').not.toContain('Answer ready');
     await act(async () => { traceBtn?.click(); await tick(20); });
     expect(document.body.textContent).toContain('Verify');
     // 3 completed stages (Guardrails/Retrieve/Generate); Verify is skipped, not green.
@@ -1103,6 +1106,11 @@ describe('AskView integration', () => {
     expect(document.body.textContent).toContain('Thirty days');
     expect(document.body.textContent).toContain('Sources · 1 cited · 1 retrieved');
     expect(document.body.textContent).toContain('citations ok · format/numeric');
+    // Grounded turn keeps the "Answer ready" collapsed-trace label.
+    const traceBtn = [...document.body.querySelectorAll('button')].find((b) =>
+      (b.textContent ?? '').includes('Answer ready'),
+    );
+    expect(traceBtn).not.toBeNull();
 
     // Clicking the inline citation opens the Evidence Lens on the Cited tab.
     await act(async () => {
