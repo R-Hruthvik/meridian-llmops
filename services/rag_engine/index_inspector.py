@@ -8,6 +8,7 @@ and this module never raises: describing degraded state is the whole job.
 import logging
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import inspect, text
 
@@ -35,7 +36,27 @@ def _safe_attr(obj: Any, name: str, default: Any = None) -> Any:
 
 def _vector_endpoint() -> str:
     s = get_settings()
+    if s.vector_backend == "qdrant_local":
+        return "embedded (qdrant_local)"
     return f"http://{s.qdrant_host}:{s.qdrant_port}"
+
+
+def _redact_database_url(raw: str) -> str:
+    """Return a safe DB endpoint summary with no credentials or filesystem paths."""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return "unavailable"
+    scheme = (parts.scheme or "unknown").lower()
+    if scheme.startswith("sqlite"):
+        return "sqlite (local)"
+    host = parts.hostname or ""
+    port = f":{parts.port}" if parts.port else ""
+    db = (parts.path or "").lstrip("/")
+    db_part = f"/{db}" if db else ""
+    if host:
+        return f"{scheme}://{host}{port}{db_part}"
+    return scheme or "unavailable"
 
 
 def _read_vector(vector_store: Any) -> tuple[VectorIndexStatus, BackendHealth]:
@@ -149,9 +170,10 @@ async def _read_relational(db: Any) -> tuple[RelationalIndexStatus, BackendHealt
     endpoint = "unavailable"
     try:
         conn = await db.connection()
-        endpoint = await conn.run_sync(
+        raw_endpoint = await conn.run_sync(
             lambda sync_conn: sync_conn.engine.url.render_as_string(hide_password=True)
         )
+        endpoint = _redact_database_url(raw_endpoint)
         table_names = await conn.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names())
         dialect = await conn.run_sync(lambda sync_conn: sync_conn.dialect.name)
 

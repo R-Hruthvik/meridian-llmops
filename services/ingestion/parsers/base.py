@@ -6,11 +6,21 @@ from dataclasses import dataclass, field
 from packages.core.models import DocumentFormat
 
 _EMPTY_ANCHOR_RE = re.compile(r"\[\]\(\s*#[^)]*\)")
+# Sphinx/MkDocs permalink anchors like [¶](https://...#anchor) or [#](#anchor).
+_PERMALINK_ANCHOR_RE = re.compile(
+    r"\s*\[(?:¶|#|permalink|headerlink)\]\([^)]*\)\s*",
+    re.IGNORECASE,
+)
+# Redundant markdown escapes in extracted heading text (e.g. "5\." -> "5.").
+_ESCAPED_PUNCT_RE = re.compile(r"\\([.()\[\]{}!#*+\-])")
 
 
 def clean_heading_text(text: str) -> str:
-    """Strip empty markdown anchors (``[](#anchor)``) and collapse whitespace."""
-    return " ".join(_EMPTY_ANCHOR_RE.sub("", text).split())
+    """Strip permalink anchors/escapes from extracted heading metadata."""
+    cleaned = _EMPTY_ANCHOR_RE.sub("", text)
+    cleaned = _PERMALINK_ANCHOR_RE.sub(" ", cleaned)
+    cleaned = _ESCAPED_PUNCT_RE.sub(r"\1", cleaned)
+    return " ".join(cleaned.split())
 
 
 @dataclass(frozen=True)

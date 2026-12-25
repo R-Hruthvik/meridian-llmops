@@ -164,3 +164,19 @@ def test_pdf_ocr_recovers_scanned_page_with_page_provenance(monkeypatch):
         (1, "Recovered scanned page contains enough readable text.")
     ]
     assert not any("page 1" in warning.lower() for warning in parsed.warnings)
+
+
+def test_markdown_heading_strips_permalink_anchor_and_escaped_number():
+    md = """# 5\\. Meridian Guide [¶](https://docs.example.com/guide#meridian-guide)
+
+Body text stays [¶](https://docs.example.com/guide#meridian-guide) untouched.
+"""
+    parsed = parse_file("guide.md", md.encode())
+    heading = next(block for block in parsed.blocks if block.kind == "heading")
+    assert heading.text == "5. Meridian Guide"
+    assert "[¶]" not in heading.text
+    assert "\\." not in heading.text
+
+    # Body text is preserved (we only clean heading metadata).
+    paragraph = next(block for block in parsed.blocks if block.kind == "paragraph")
+    assert "[¶](https://docs.example.com/guide#meridian-guide)" in paragraph.text
