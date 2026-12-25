@@ -93,6 +93,17 @@ export function App() {
      shell hides it with `body[data-meridian-view]` when Ask is not active. */
   useEffect(() => {
     document.body.dataset.meridianView = activeView;
+    // P0: Ask stays mounted and its Evidence Lens is portaled to <body>, so it
+    // would otherwise float over Ops/Vault/Settings after a tab switch. Close
+    // any open drawer/modal on navigation.
+    window.dispatchEvent(new CustomEvent('meridian:navigate', { detail: { view: activeView } }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    // Defensive: if a drawer was force-hidden, never leave body scroll locked.
+    // Real open modals will re-assert overflow on their own next render.
+    requestAnimationFrame(() => {
+      const hasOpenDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      if (!hasOpenDialog) document.body.style.overflow = '';
+    });
   }, [activeView]);
 
   return (
