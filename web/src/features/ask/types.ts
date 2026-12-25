@@ -58,7 +58,7 @@ export interface AskMessage {
 
 export type PipelineStageId = 'guardrail' | 'retrieval' | 'rerank' | 'generation' | 'verification';
 
-export type PipelineStageStatus = 'pending' | 'active' | 'complete' | 'failed' | 'aborted';
+export type PipelineStageStatus = 'pending' | 'active' | 'complete' | 'failed' | 'aborted' | 'skipped';
 
 export interface PipelineStage {
   id: PipelineStageId;
@@ -121,19 +121,42 @@ export const GENERIC_SAMPLE_PROMPTS: readonly SamplePrompt[] = [
   {
     id: 'overview',
     title: 'Corpus overview',
-    prompt: 'What does this corpus cover? Summarise its main topics.',
+    prompt: 'What does this corpus cover? Summarize its main topics and how the documents relate.',
   },
   {
-    id: 'key-points',
-    title: 'Key points',
-    prompt: 'What are the most important points in these documents?',
+    id: 'comparison',
+    title: 'Compare sources',
+    prompt: 'Where do these documents agree, and where do they differ?',
   },
   {
-    id: 'conclusions',
-    title: 'Main conclusions',
-    prompt: 'What are the main findings or conclusions in these documents?',
+    id: 'troubleshoot',
+    title: 'Find gaps',
+    prompt: 'What key questions does this corpus leave unanswered?',
   },
 ] as const;
+
+const ACRONYM_CASING: Array<[RegExp, string]> = [
+  [/\bfastapi\b/gi, 'FastAPI'],
+  [/\blitellm\b/gi, 'LiteLLM'],
+  [/\bqdrant\b/gi, 'Qdrant'],
+];
+
+/** Strip numeric filename prefixes and normalize common acronym/spelling quirks for display. */
+export function cleanDocumentTitle(raw: string): string {
+  let title = raw.trim();
+  // Drop leading numeric prefixes like "01 ", "03_", "2 - ", "001."
+  title = title.replace(/^\d+[\s._-]+/, '').trim();
+  // Drop common file extensions for display
+  title = title.replace(/\.(pdf|md|txt|docx|html?)$/i, '').trim();
+  for (const [pattern, replacement] of ACRONYM_CASING) {
+    title = title.replace(pattern, replacement);
+  }
+  // Normalize British "Summarise" to US "Summarize" in display text
+  title = title.replace(/\bSummarise\b/g, 'Summarize').replace(/\bsummarise\b/g, 'summarize');
+  // Collapse whitespace
+  title = title.replace(/\s+/g, ' ').trim();
+  return title || raw.trim();
+}
 
 /** Document titles from a Vault payload (`[]`, `{documents|items|results|data}`), deduped. */
 export function documentTitlesFromPayload(raw: unknown): string[] {
@@ -159,10 +182,16 @@ export function documentTitlesFromPayload(raw: unknown): string[] {
   return titles;
 }
 
+const PROMPT_TEMPLATES = [
+  (title: string) => `Give me a clear overview of "${title}" — main points, key takeaways, and what matters most.`,
+  (title: string) => `How does "${title}" compare to the rest of this corpus? Call out what is unique or conflicting.`,
+  (title: string) => `What setup steps or practical actions does "${title}" recommend? Summarize them clearly.`,
+  (title: string) => `What problems or troubleshooting guidance does "${title}" cover? List the likely fixes.`,
+] as const;
+
 /**
  * Welcome cards derived from loaded document titles, padded with generic
- * corpus prompts. Per-document summarise prompts only — never entity/graph
- * cross-document questions.
+ * corpus prompts. Uses varied templates and cleaned display titles.
  */
 export function samplePromptsForTitles(
   titles: readonly string[],
@@ -171,7 +200,7 @@ export function samplePromptsForTitles(
   const seen = new Set<string>();
   const cleaned: string[] = [];
   for (const raw of titles) {
-    const title = raw.trim();
+    const title = cleanDocumentTitle(raw);
     if (!title) continue;
     const key = title.toLowerCase();
     if (seen.has(key)) continue;
@@ -180,10 +209,12 @@ export function samplePromptsForTitles(
   }
   const prompts: SamplePrompt[] = cleaned.slice(0, limit).map((title, index) => {
     const shortTitle = title.length > 120 ? `${title.slice(0, 119)}…` : title;
+    const cardTitle = title.length > 48 ? `${title.slice(0, 47)}…` : title;
+    const template = PROMPT_TEMPLATES[index % PROMPT_TEMPLATES.length] ?? PROMPT_TEMPLATES[0];
     return {
       id: `doc-${index}`,
-      title: title.length > 48 ? `${title.slice(0, 47)}…` : title,
-      prompt: `Summarise "${shortTitle}" — what are its key points and conclusions?`,
+      title: cardTitle,
+      prompt: template(shortTitle),
     };
   });
   for (const generic of GENERIC_SAMPLE_PROMPTS) {
@@ -191,6 +222,16 @@ export function samplePromptsForTitles(
     prompts.push(generic);
   }
   return prompts.slice(0, limit);
+}
+
+/** True when the serving/provider metadata indicates the deterministic mock. */
+export function isMockServing(
+  response: Pick<NormalizedQueryResponse, 'serving' | 'serving_model' | 'serving_provider'> | null | undefined,
+): boolean {
+  if (!response) return false;
+  const provider = (response.serving?.provider ?? response.serving_provider ?? '').toLowerCase();
+  const model = (response.serving?.model ?? response.serving_model ?? '').toLowerCase();
+  return provider === 'mock' || model.startsWith('deterministic-mock');
 }
 
 /* -------------------------------------------------------------------------- */

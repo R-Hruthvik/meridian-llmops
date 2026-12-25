@@ -15,7 +15,6 @@ import { AnimatePresence, motion } from 'framer-motion';
 import DOMPurify from 'dompurify';
 import {
   ArrowUp,
-  Command,
   Files,
   FlaskConical,
   Loader2,
@@ -60,17 +59,18 @@ import EvidenceLens, {
 import PipelinePulse from './PipelinePulse';
 import {
   answerStatusRefusal,
-  CONTROL_LIMITS,
   DEFAULT_ASK_CONTROLS,
   documentTitlesFromPayload,
   formatMs,
   GENERIC_SAMPLE_PROMPTS,
+  isMockServing,
   pluralize,
   samplePromptsForTitles,
   type AskControls,
   type AskMessage,
   type EvidenceLensState,
   type EvidenceTab,
+  type PipelineStage,
   type SamplePrompt,
 } from './types';
 import { useAskStream } from './useAskStream';
@@ -78,10 +78,6 @@ import { useAskStream } from './useAskStream';
 function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ');
 }
-
-const IS_MAC =
-  typeof navigator !== 'undefined' &&
-  /mac|iphone|ipad|ipod/i.test(`${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`);
 
 /* -------------------------------------------------------------------------- */
 /* Markdown → safe HTML with interactive citation chips                       */
@@ -396,42 +392,14 @@ const MarkdownAnswer = memo(function MarkdownAnswer({
 /* Query controls popover                                                     */
 /* -------------------------------------------------------------------------- */
 
-function ControlRow({
-  label,
-  value,
-  min,
-  max,
-  onChange,
-  suffix,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  onChange: (value: number) => void;
-  suffix?: string;
-}) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="flex items-center justify-between text-[10.5px] font-medium text-ink-muted">
-        <span>{label}</span>
-        <span className="tabular text-[11px] font-semibold text-ink">
-          {value}
-          {suffix ? <span className="ml-0.5 font-normal text-ink-muted">{suffix}</span> : null}
-        </span>
-      </span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={1}
-        value={value}
-        aria-label={label}
-        onChange={(event) => onChange(Number(event.target.value))}
-        className="h-1 w-full cursor-pointer appearance-none rounded-full bg-hairline [accent-color:var(--accent)]"
-      />
-    </label>
-  );
+const DEPTH_PRESETS = [
+  { id: 'fast', label: 'Fast', topK: 5, hint: 'Quick scan · 5 passages' },
+  { id: 'balanced', label: 'Balanced', topK: 8, hint: 'Default depth · 8 passages' },
+  { id: 'thorough', label: 'Thorough', topK: 12, hint: 'Wider search · 12 passages' },
+] as const;
+
+function depthPresetForTopK(topK: number): (typeof DEPTH_PRESETS)[number] {
+  return DEPTH_PRESETS.find((preset) => preset.topK === topK) ?? DEPTH_PRESETS[1];
 }
 
 function QueryControls({
@@ -445,6 +413,7 @@ function QueryControls({
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const activePreset = depthPresetForTopK(value.top_k);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -470,26 +439,17 @@ function QueryControls({
         aria-expanded={open}
         aria-haspopup="true"
         disabled={disabled}
-        title="Query controls"
+        title={`Search depth: ${activePreset.label} (${activePreset.hint})`}
         className={cx(
           'inline-flex h-7 items-center gap-1.5 rounded-pill border px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
           open
             ? 'border-accent/30 bg-accent-soft text-accent'
-            : 'border-hairline bg-subtle/70 text-ink-muted hover:text-ink',
+            : 'border-hairline bg-subtle text-ink-muted hover:text-ink',
           disabled && 'cursor-not-allowed opacity-50',
         )}
       >
         <SlidersHorizontal className="h-3 w-3 shrink-0" strokeWidth={2.2} />
-        <span className="tabular">{value.top_k} chunks</span>
-        <span className="opacity-40">·</span>
-        <span className="tabular">{value.max_cycles} attempts</span>
-        {value.enforce_guardrails ? (
-          <span
-            aria-label="Guardrails on"
-            title="Guardrails on"
-            className="ml-0.5 h-1 w-1 rounded-full bg-ok"
-          />
-        ) : null}
+        <span>{activePreset.label}</span>
       </button>
 
       <AnimatePresence>
@@ -501,55 +461,38 @@ function QueryControls({
             transition={SPRING_SNAPPY}
             role="dialog"
             aria-label="Query controls"
-            className="absolute bottom-full left-0 z-30 mb-2 w-[248px] rounded-lg border border-hairline bg-elevated p-3 shadow-card"
+            className="absolute bottom-full left-0 z-30 mb-2 w-[268px] rounded-lg border border-hairline bg-elevated p-3 shadow-card"
           >
-            <p className="mb-2 text-[9.5px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
-              Query controls
+            <p className="mb-1 text-[9.5px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
+              Search depth
+            </p>
+            <p className="mb-2.5 text-[10.5px] leading-snug text-ink-muted">
+              Controls how many passages are retrieved before the answer is written.
             </p>
 
-            <div className="flex flex-col gap-2.5">
-              <ControlRow
-                label="Chunks to retrieve"
-                value={value.top_k}
-                min={CONTROL_LIMITS.top_k.min}
-                max={CONTROL_LIMITS.top_k.max}
-                onChange={(topK) => onChange({ ...value, top_k: topK })}
-                suffix="chunks"
-              />
-              <ControlRow
-                label="Answer attempts"
-                value={value.max_cycles}
-                min={CONTROL_LIMITS.max_cycles.min}
-                max={CONTROL_LIMITS.max_cycles.max}
-                onChange={(cycles) => onChange({ ...value, max_cycles: cycles })}
-                suffix="attempts"
-              />
-
-              <div className="flex items-center justify-between gap-2 border-t border-hairline pt-2">
-                <span className="text-[10.5px] font-medium text-ink-muted">Enforce guardrails</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={value.enforce_guardrails}
-                  aria-label="Enforce guardrails"
-                  onClick={() => onChange({ ...value, enforce_guardrails: !value.enforce_guardrails })}
-                  className={cx(
-                    'relative h-[18px] w-[32px] shrink-0 rounded-pill border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
-                    value.enforce_guardrails
-                      ? 'border-accent/40 bg-accent'
-                      : 'border-hairline bg-subtle',
-                  )}
-                >
-                  <motion.span
-                    layout
-                    transition={SPRING_SNAPPY}
+            <div className="flex flex-col gap-1.5">
+              {DEPTH_PRESETS.map((preset) => {
+                const active = preset.topK === activePreset.topK;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onChange({ ...value, top_k: preset.topK, max_cycles: DEFAULT_ASK_CONTROLS.max_cycles, enforce_guardrails: true })}
                     className={cx(
-                      'absolute top-[2px] h-[12px] w-[12px] rounded-full bg-white shadow-hairline',
-                      value.enforce_guardrails ? 'right-[2px]' : 'left-[2px]',
+                      'flex items-center justify-between rounded-md border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                      active
+                        ? 'border-accent/30 bg-accent-soft text-accent'
+                        : 'border-hairline bg-canvas text-ink hover:border-accent/20 hover:bg-subtle',
                     )}
-                  />
-                </button>
-              </div>
+                  >
+                    <span className="text-[11px] font-medium">{preset.label}</span>
+                    <span className={cx('text-[10px]', active ? 'text-accent/80' : 'text-ink-faint')}>
+                      {preset.hint}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </motion.div>
         ) : null}
@@ -628,16 +571,6 @@ function Composer({
       <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <QueryControls value={controls} onChange={onControlsChange} disabled={streaming} />
-          {!compact ? (
-            <span className="hidden items-center gap-1 text-[10px] text-ink-faint sm:flex">
-              {IS_MAC ? (
-                <Command className="h-2.5 w-2.5" strokeWidth={2.4} />
-              ) : (
-                <span className="font-semibold">Ctrl</span>
-              )}
-              <span>K for commands</span>
-            </span>
-          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -739,7 +672,7 @@ function Hero({
       <div className="flex flex-col items-center gap-3 text-center">
         <h1 className="max-w-2xl text-balance text-[clamp(1.9rem,4.2vw,3rem)] font-semibold leading-[1.06] tracking-[-0.045em] text-ink">
           Answers that{' '}
-          <span className="bg-gradient-to-r from-accent to-accent/60 bg-clip-text text-transparent">
+          <span className="text-accent">
             show their work
           </span>
           .
@@ -764,11 +697,17 @@ function Hero({
             whileHover={{ y: -2 }}
             whileTap={{ scale: 0.97 }}
             transition={SPRING_SNAPPY}
-            className="flex flex-col gap-1.5 rounded-lg border border-hairline bg-elevated/80 p-3.5 text-left shadow-hairline backdrop-blur-xl transition-colors hover:border-accent/30 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
+            className="group flex flex-col gap-1.5 rounded-lg border border-hairline bg-elevated/80 p-3.5 text-left shadow-hairline backdrop-blur-xl transition-colors hover:border-accent/30 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span className="flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
               <span className="h-1 w-1 rounded-full bg-accent/60 transition-colors group-hover:bg-accent" />
-              {prompt.title}
+              <span className="min-w-0 flex-1 truncate">{prompt.title}</span>
+              <span
+                aria-hidden="true"
+                className="shrink-0 text-[10px] text-ink-faint/70 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
+              >
+                ↗
+              </span>
             </span>
             <span className="text-[12.5px] leading-snug text-ink-muted transition-colors group-hover:text-ink">
               {prompt.prompt}
@@ -855,6 +794,16 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
     message.retryWarnings.length > 0
       ? message.retryWarnings
       : (response?.retry_warnings ?? []);
+  const mockServing = isMockServing(message.response);
+  const verifySkipped =
+    !streaming &&
+    message.status === 'complete' &&
+    (refusalKind !== null || (verification?.scope ?? 'unchecked') === 'unchecked');
+  const displayPipeline: PipelineStage[] = verifySkipped
+    ? message.pipeline.map((stage) =>
+        stage.id === 'verification' ? { ...stage, status: 'skipped', detail: stage.detail ?? 'skipped' } : stage,
+      )
+    : message.pipeline;
 
   return (
     <motion.div
@@ -864,7 +813,7 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
       className="flex flex-col gap-2.5"
     >
       <PipelinePulse
-        stages={message.pipeline}
+        stages={displayPipeline}
         streaming={streaming}
         startedAt={message.startedAt}
         elapsedMs={latency}
@@ -959,14 +908,17 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
             onClick={() => onOpenLens(message.id, 'cited')}
             accent
           />
+          {mockServing ? (
+            <StatusBadge tone="warn" size="sm" label="Mock · offline simulation" />
+          ) : null}
           <LensButton
             icon={FlaskConical}
-            label="Retrieval lab"
+            label="Retrieval Lab"
             onClick={() => onOpenLens(message.id, 'lab')}
           />
           <LensButton
             icon={ShieldCheck}
-            label="Guardrails"
+            label="Guardrail Check"
             onClick={() => onOpenLens(message.id, 'guardrails')}
           />
           {response?.trace_id ? (
@@ -1185,7 +1137,7 @@ export function AskView() {
             >
               <p className="flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
                 <Wrench className="h-3 w-3" strokeWidth={2.2} />
-                Session · tenant {tenantId}
+                Ask · tenant {tenantId}
               </p>
               <button
                 type="button"

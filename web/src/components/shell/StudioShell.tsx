@@ -32,7 +32,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -178,52 +177,9 @@ export function useHealthPoll(intervalMs: number = HEALTH_POLL_INTERVAL_MS): Use
 /* Ambient backdrop                                                           */
 /* -------------------------------------------------------------------------- */
 
-const BLOB_BASE: CSSProperties = {
-  position: 'absolute',
-  borderRadius: '50%',
-  filter: 'blur(80px)',
-};
-
-/** Soft light pools + a faint drafting grid. Purely decorative. */
+/** Clean, restrained backdrop surface. Purely decorative. */
 export function AmbientBackdrop() {
-  return (
-    <div className="studio-backdrop" aria-hidden="true">
-      <div className="studio-backdrop__grid" />
-      <div
-        className="animate-drift-a"
-        style={{
-          ...BLOB_BASE,
-          top: '-24rem',
-          left: '-14rem',
-          width: '56rem',
-          height: '56rem',
-          background: 'radial-gradient(circle at 50% 50%, var(--ambient-1), transparent 66%)',
-        }}
-      />
-      <div
-        className="animate-drift-b"
-        style={{
-          ...BLOB_BASE,
-          top: '-18rem',
-          right: '-16rem',
-          width: '48rem',
-          height: '48rem',
-          background: 'radial-gradient(circle at 50% 50%, var(--ambient-2), transparent 64%)',
-        }}
-      />
-      <div
-        className="animate-drift-a"
-        style={{
-          ...BLOB_BASE,
-          bottom: '-26rem',
-          left: '38%',
-          width: '44rem',
-          height: '44rem',
-          background: 'radial-gradient(circle at 50% 50%, var(--ambient-3), transparent 62%)',
-        }}
-      />
-    </div>
-  );
+  return <div className="studio-backdrop" aria-hidden="true" />;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -289,7 +245,7 @@ function HealthPill({
                 aria-hidden="true"
                 className="tabular hidden text-[10px] font-normal opacity-60 sm:inline"
               >
-                {Math.round(health.latencyMs)}ms
+                {Math.round(health.latencyMs)} ms
               </span>
             ) : null}
           </span>
@@ -358,6 +314,7 @@ function PaletteTrigger({
     <button
       type="button"
       onClick={onOpen}
+      aria-label="Open command palette"
       aria-keyshortcuts="Meta+K Control+K"
       title="Open command palette"
       className="group relative inline-flex h-8 shrink-0 items-center gap-2 rounded-pill border border-hairline bg-elevated/70 pl-2.5 pr-1.5 text-xs font-medium text-ink-muted shadow-hairline backdrop-blur-xl transition-colors before:absolute before:-inset-1 before:content-[''] hover:border-accent/30 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
