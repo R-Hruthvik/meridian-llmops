@@ -3,7 +3,7 @@
  *
  * A single surface with a segmented pill switcher over two very different jobs:
  *   • System & Index — liveness, index stores, rebuild, raw metrics
- *   • Review Queue — low-confidence extractions, golden-set export
+ *   • Review Queue — flagged RAG responses, golden-set export
  *
  * The switcher is a real tablist (roving tabindex + arrow keys) with a shared
  * `layoutId="ops-tab"` pill so the selection glides instead of cutting.
@@ -25,7 +25,7 @@ export type OpsTab = 'system' | 'review';
 
 export const OPS_TABS: Array<{ id: OpsTab; label: string; hint: string }> = [
   { id: 'system', label: 'System & Index', hint: 'health · stores · reindex · metrics' },
-  { id: 'review', label: 'Review Queue', hint: 'extractions waiting on a human' },
+  { id: 'review', label: 'Review Queue', hint: 'flagged responses waiting on a human' },
 ];
 
 function cx(...parts: Array<string | false | null | undefined>): string {
@@ -94,8 +94,7 @@ export function OpsView() {
             Operations
           </h1>
           <p className="max-w-xl text-[12.5px] leading-relaxed text-ink-muted">
-            Watch the stores, rebuild the index, and settle the extractions the model was unsure
-            about.
+            Monitor active stores, rebuild indexes, and review flagged RAG responses.
           </p>
         </div>
 

@@ -295,6 +295,9 @@ export function reachabilityStatus(
 ): ReachabilityBadge {
   const word = (status ?? '').trim().toLowerCase().replace(/-/g, '_');
   if (word === 'mock') return { tone: 'ok', label: 'mock' };
+  if (word === 'not_applicable' || word === 'disabled' || word === 'not_used') {
+    return { tone: 'neutral', label: 'not used' };
+  }
   if (reachable === true || word === 'reachable') return { tone: 'ok', label: 'reachable' };
   if (reachable === false || word === 'unreachable') return { tone: 'fail', label: 'unreachable' };
   return { tone: 'neutral', label: 'not checked' };
@@ -467,6 +470,14 @@ export function initialFor(
     settings?.provider_models?.[provider] ??
     (settings?.active_provider === provider ? settings?.default_model ?? '' : '');
 
+  if (provider === 'mock') {
+    return {
+      base_url: '',
+      model:
+        storedModel === 'mock-model' || !storedModel ? 'deterministic-mock-v1' : storedModel,
+    };
+  }
+
   return {
     base_url: entry?.base_url ?? fromSettings ?? '',
     model: storedModel ?? '',
@@ -550,7 +561,7 @@ function ProviderCard({
           ) : null}
         </span>
         <span id={detailId} className="mt-0.5 block truncate font-mono text-[9px] text-ink-faint">
-          {status.base_url ?? meta.hint}
+          {meta.id === 'mock' ? 'Offline · no network' : (status.base_url ?? meta.hint)}
         </span>
       </span>
 
@@ -684,10 +695,11 @@ export function SettingsView() {
     settings?.active_provider_reachable,
     settings?.active_provider_status,
   );
-  const proxyReach = reachabilityStatus(
-    settings?.litellm_proxy_reachable,
-    settings?.litellm_proxy_status,
-  );
+  const proxyStatus = settings?.litellm_proxy_status;
+  const mockMode = activeProvider === 'mock' || proxyStatus === 'not_applicable' || proxyStatus === 'disabled';
+  const proxyReach = mockMode
+    ? { tone: 'neutral' as const, label: 'not used' }
+    : reachabilityStatus(settings?.litellm_proxy_reachable, settings?.litellm_proxy_status);
   const selectedStatus = providers.find((provider) => provider.id === selected) ?? null;
   const selectedMeta = providerMeta(selected);
   const baseline = useMemo(() => initialFor(selected, settings, providers), [selected, settings, providers]);
@@ -934,7 +946,9 @@ export function SettingsView() {
                   </span>
                   <span className="text-ink-faint">·</span>
                   <span className="truncate font-mono text-[12px] text-ink-muted">
-                    {settings.default_model || 'No model set - choose one below'}
+                    {mockMode && (!settings.default_model || settings.default_model === 'mock-model')
+                      ? 'deterministic-mock-v1'
+                      : settings.default_model || 'No model set - choose one below'}
                   </span>
                 </p>
               ) : (
@@ -962,10 +976,12 @@ export function SettingsView() {
               <div className="flex items-baseline justify-between gap-3">
                 <dt className="shrink-0 text-ink-faint">Base URL</dt>
                 <dd className="truncate text-ink-muted">
-                  {settings.base_url || settings.custom_base_url || '—'}
+                  {mockMode
+                    ? 'offline (no network)'
+                    : settings.base_url || settings.custom_base_url || '—'}
                 </dd>
               </div>
-              {settings.litellm_base_url ? (
+              {settings.litellm_base_url && !mockMode ? (
                 <div className="flex items-baseline justify-between gap-3">
                   <dt className="shrink-0 text-ink-faint">LiteLLM gateway</dt>
                   <dd className="truncate text-ink-muted">{settings.litellm_base_url}</dd>

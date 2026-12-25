@@ -691,6 +691,69 @@ describe('SettingsView', () => {
     expect(document.body.textContent).toContain('server key');
   });
 
+  it('shows mock mode as offline/not-used (no red unreachable, no stale base url)', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/v1/settings/llm': () => ({
+          ...SETTINGS_PAYLOAD,
+          active_provider: 'mock',
+          default_model: 'mock-model',
+          base_url: 'http://localhost:3010/v1',
+          providers_configured: { ...SETTINGS_PAYLOAD.providers_configured, mock: true },
+          active_provider_reachable: true,
+          active_provider_status: 'mock',
+          litellm_proxy_reachable: false,
+          litellm_proxy_status: 'unreachable',
+          provider_status: {
+            active_provider: 'mock',
+            active_provider_reachable: true,
+            active_provider_status: 'mock',
+            active_provider_via_litellm_proxy: false,
+            litellm_proxy_reachable: false,
+            litellm_proxy_status: 'unreachable',
+          },
+        }),
+      }),
+    );
+
+    mount(<SettingsView />);
+    await waitFor(() => document.body.textContent?.includes('LiteLLM proxy · not used') === true, 'mock proxy');
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('LiteLLM proxy · not used');
+    expect(text).not.toContain('LiteLLM proxy · unreachable');
+    expect(text).toContain('offline (no network)');
+    expect(text).not.toContain('http://localhost:3010/v1');
+    expect(text).toContain('deterministic-mock-v1');
+    expect(text).not.toContain('mock-model');
+  });
+
+  it('treats litellm not_applicable/disabled as not used', async () => {
+    harness.handle(
+      defaultRoutes({
+        '/v1/settings/llm': () => ({
+          ...SETTINGS_PAYLOAD,
+          active_provider: 'openai',
+          litellm_proxy_reachable: false,
+          litellm_proxy_status: 'not_applicable',
+        }),
+      }),
+    );
+
+    mount(<SettingsView />);
+    await waitFor(() => document.body.textContent?.includes('LiteLLM proxy · not used') === true, 'not applicable');
+    expect(document.body.textContent).not.toContain('unreachable');
+  });
+
+  it('icon-only settings buttons have aria-labels', async () => {
+    mount(<SettingsView />);
+    await waitFor(() => document.body.textContent?.includes('openai') === true, 'settings loaded');
+
+    expect(document.querySelector('button[aria-label="Show client API key"], button[aria-label="Hide client API key"]')).not.toBeNull();
+    expect(document.querySelector('button[aria-label="Clear client API key"]')).not.toBeNull();
+    expect(document.querySelector('button[aria-label="Show provider API key"], button[aria-label="Hide provider API key"]')).not.toBeNull();
+  });
+
   it('shows provider and LiteLLM proxy status separately, never a blended gateway verdict', async () => {
     harness.handle(
       defaultRoutes({

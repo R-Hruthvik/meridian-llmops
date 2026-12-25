@@ -204,7 +204,7 @@ export interface LLMProviderReachability {
 export interface LLMSettingsResponse {
   active_provider: string;
   default_model: string;
-  base_url: string;
+  base_url: string | null;
   litellm_base_url?: string | null;
   custom_base_url?: string | null;
   provider_models?: Record<string, string> | null;
@@ -216,6 +216,7 @@ export interface LLMSettingsResponse {
   active_provider_via_litellm_proxy?: boolean | null;
   /** Startup-probe verdict for the local LiteLLM proxy, kept separate. */
   litellm_proxy_reachable?: boolean | null;
+  /** `not_applicable` / `disabled` when the active provider does not use LiteLLM. */
   litellm_proxy_status?: string | null;
   provider_status?: LLMProviderReachability | null;
 }

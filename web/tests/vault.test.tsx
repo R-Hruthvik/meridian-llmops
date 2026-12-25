@@ -572,7 +572,13 @@ describe('VaultView catalog', () => {
     mount(<VaultView />);
     await flush();
 
-    await click(findButtons('Inspect')[0] ?? null);
+    const msaCard = Array.from(document.querySelectorAll('article')).find((el) =>
+      el.textContent?.includes('Master Services Agreement'),
+    );
+    const inspect = Array.from(msaCard?.querySelectorAll('button') ?? []).find((b) =>
+      b.textContent?.includes('Inspect'),
+    );
+    await click(inspect ?? null);
     await flush();
 
     const dialog = document.querySelector('[role="dialog"][aria-label="Chunk inspector"]');
@@ -647,5 +653,122 @@ describe('ChunkDrawer', () => {
     await flush();
 
     expect(document.body.textContent).toContain('No chunks indexed');
+  });
+});
+
+describe('lane 5 vault polish', () => {
+  it('sorts documents deterministically by filename ascending', async () => {
+    harness.handle((path, init) => {
+      const method = init?.method ?? 'GET';
+      if (path === '/v1/documents' && method === 'GET') {
+        return {
+          documents: [
+            { id: 'd3', title: '03-policy.md', format: 'md', source: 's', chunk_count: 1 },
+            { id: 'd1', title: '01-readme.md', format: 'md', source: 's', chunk_count: 1 },
+            { id: 'd4', title: '04-notes.md', format: 'md', source: 's', chunk_count: 1 },
+            { id: 'd2', title: '02-guide.md', format: 'md', source: 's', chunk_count: 1 },
+          ],
+        };
+      }
+      return {};
+    });
+
+    mount(<VaultView />);
+    await waitFor(() => document.body.textContent?.includes('01-readme.md') === true, 'docs loaded');
+    const titles = Array.from(document.querySelectorAll('h3')).map((n) => n.textContent?.trim());
+    expect(titles).toEqual(['01-readme.md', '02-guide.md', '03-policy.md', '04-notes.md']);
+  });
+
+  it('uses a visible search icon style', async () => {
+    mount(<VaultView />);
+    await flush();
+    const input = document.querySelector('input[aria-label="Search documents"]');
+    const icon = input?.parentElement?.querySelector('svg');
+    expect(icon?.getAttribute('class')).toContain('text-ink-muted');
+    expect(icon?.getAttribute('class')).not.toContain('text-ink-faint');
+  });
+
+  it('sanitizes chunk headings/text, shows Raw chunk text badge, and removes green ready dot', async () => {
+    harness.handle(() => ({
+      document_id: 'doc_a',
+      title: 'Doc',
+      total_chunks: 10,
+      limit: 10,
+      offset: 0,
+      chunks: [
+        {
+          id: 'c1',
+          document_id: 'doc_a',
+          text: '5\\. First Steps[¶](https://example.com/steps) content',
+          chunk_index: 0,
+          section_heading: 'First Steps[¶](https://example.com/steps)',
+          metadata: {},
+        },
+      ],
+    }));
+
+    mount(<ChunkDrawer open documentId="doc_a" documentTitle="Doc" onClose={() => undefined} />);
+    await flush();
+
+    const dialog = document.querySelector('[role="dialog"][aria-label="Chunk inspector"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('Raw chunk text');
+    expect(dialog?.textContent).toContain('First Steps');
+    expect(dialog?.textContent).not.toContain('[¶]');
+    expect(dialog?.textContent).not.toContain('https://example.com/steps');
+    expect(dialog?.textContent).toContain('5. First Steps');
+
+    // monospace body
+    const pre = dialog?.querySelector('pre');
+    expect(pre).not.toBeNull();
+    expect(pre?.className).toContain('font-mono');
+
+    // pagination pill should not be green/ok when ready
+    const footer = dialog?.querySelector('footer');
+    expect(footer?.textContent).toContain('1–1 of 10');
+    const dots = Array.from(footer?.querySelectorAll('span') ?? []);
+    const hasGreenDot = dots.some((s) => (s.className || '').includes('bg-ok'));
+    expect(hasGreenDot).toBe(false);
+  });
+
+  it('chunk drawer has dialog a11y, backdrop close, escape close, and width clamp', async () => {
+    const onClose = vi.fn();
+    harness.handle(() => ({
+      document_id: 'doc_a',
+      title: 'Doc',
+      total_chunks: 1,
+      limit: 50,
+      offset: 0,
+      chunks: [{ id: 'c1', document_id: 'doc_a', text: 'hello', chunk_index: 0, section_heading: null, metadata: {} }],
+    }));
+
+    mount(<ChunkDrawer open documentId="doc_a" documentTitle="Doc" onClose={onClose} />);
+    await flush();
+
+    const dialog = document.querySelector('[role="dialog"][aria-label="Chunk inspector"]') as HTMLElement | null;
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute('aria-modal')).toBe('true');
+    expect(dialog?.className).toContain('w-[min(560px,92vw)]');
+    expect(dialog?.className).toContain('max-[639px]:w-[100vw]');
+
+    // body scroll lock
+    expect(document.body.style.overflow).toBe('hidden');
+
+    // Escape closes
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      await tick(0);
+    });
+    expect(onClose).toHaveBeenCalled();
+
+    // backdrop click closes
+    const onClose2 = vi.fn();
+    act(() => root.unmount());
+    root = createRoot(container);
+    mount(<ChunkDrawer open documentId="doc_a" documentTitle="Doc" onClose={onClose2} />);
+    await flush();
+    const backdrop = document.querySelector('[aria-hidden="true"]');
+    await click(backdrop);
+    expect(onClose2).toHaveBeenCalled();
   });
 });
