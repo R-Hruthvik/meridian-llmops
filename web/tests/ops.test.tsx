@@ -1154,9 +1154,9 @@ describe('OpsView', () => {
 describe('lane 5 ops polish', () => {
   it('uses updated ops copy with no stale extraction/knowledge-graph text', async () => {
     mount(<OpsView />);
-    await waitFor(() => document.body.textContent?.includes('Operations') === true, 'ops header');
+    await waitFor(() => document.body.textContent?.includes('System') === true, 'ops header');
     const text = document.body.textContent ?? '';
-    expect(text).toContain('Monitor active stores, rebuild indexes, and review flagged RAG responses.');
+    expect(text).toContain('Monitor active stores, rebuild indexes, and review flagged answers.');
     expect(text).not.toContain('Watch the stores, rebuild the index, and settle the extractions');
     expect(text.toLowerCase()).not.toContain('knowledge graph');
     expect(text).not.toMatch(/\bextractions\b/i);

@@ -845,9 +845,9 @@ describe('App assembly', () => {
     expect(parkedComposer).not.toBeNull();
     expect(parkedComposer?.closest('[data-view="ask"]')?.hasAttribute('hidden')).toBe(true);
 
-    await click(document.querySelector('[aria-label="Vault"]'));
+    await click(document.querySelector('[aria-label="Library"]'));
     await waitFor(
-      () => document.body.textContent?.includes('Knowledge vault') === true,
+      () => document.body.textContent?.includes('Library') === true,
       'lazy vault view',
     );
     expect(document.querySelector('[data-view="vault"]')).not.toBeNull();

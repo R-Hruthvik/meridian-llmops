@@ -237,7 +237,7 @@ export function renderAnswerMarkdown(markdown: string): string {
 }
 
 const PROSE_CLASSES = cx(
-  'text-[14.5px] leading-[1.72] text-ink',
+  'text-[15px] leading-[1.8] text-ink',
   '[&_p]:mb-3 [&_p:last-child]:mb-0',
   '[&_strong]:font-semibold [&_em]:italic [&_del]:opacity-70',
   '[&_a]:text-accent [&_a]:underline [&_a]:decoration-accent/40 [&_a]:underline-offset-2 [&_a:hover]:decoration-accent',
@@ -255,31 +255,35 @@ const PROSE_CLASSES = cx(
 );
 
 /** Floating hover preview for a citation chip — rendered via portal at body level. */
-function CitationPreview({ x, y, source }: { x: number; y: number; source: SearchResult }) {
+function CitationPreview({ x, y, source, citation }: { x: number; y: number; source: SearchResult; citation: number }) {
   const below = y < 160;
-  const clampedX = Math.min(Math.max(x, 150), (window.innerWidth || 320) - 150);
+  const clampedX = Math.min(Math.max(x, 170), (window.innerWidth || 320) - 170);
+  const snippet = (source.text || '').replace(/\s+/g, ' ').trim();
   return createPortal(
     <div
       id={CITATION_PREVIEW_ID}
       role="tooltip"
-      className="pointer-events-none fixed z-50 w-[280px] rounded-md border border-hairline bg-elevated/95 p-2.5 shadow-card backdrop-blur-xl"
+      className="pointer-events-none fixed z-50 w-[320px] rounded-md border border-hairline bg-[var(--bg-elevated)] p-3 shadow-card"
       style={{
         left: clampedX,
         top: y,
         transform: below
-          ? 'translate(-50%, calc(100% + 8px))'
-          : 'translate(-50%, calc(-100% - 8px))',
+          ? 'translate(-50%, calc(100% + 10px))'
+          : 'translate(-50%, calc(-100% - 10px))',
       }}
     >
-      <p className="flex items-baseline gap-1 truncate text-[10.5px] font-semibold text-ink">
-        <span className="shrink-0 text-accent">{source.title || source.filename || 'Source'}</span>
-        {source.filename ? (
-          <span className="truncate font-mono text-[9px] font-normal text-ink-faint">
-            {source.filename}
-          </span>
-        ) : null}
+      <p className="flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-soft px-1 text-[9px] font-bold text-accent">{citation}</span>
+        Source proof
       </p>
-      <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-ink-muted">{source.text}</p>
+      <p className="mt-1.5 truncate text-[11px] font-semibold text-ink" title={source.title || source.filename || 'Source'}>
+        {source.title || source.filename || 'Source'}
+      </p>
+      {source.filename ? (
+        <p className="truncate font-mono text-[9.5px] text-ink-faint">{source.filename}</p>
+      ) : null}
+      <p className="mt-2 line-clamp-4 text-[11px] leading-relaxed text-ink-muted">{snippet}</p>
+      <p className="mt-2 text-[9.5px] text-ink-faint">Click citation to open full source.</p>
     </div>,
     document.body,
   );
@@ -382,7 +386,7 @@ const MarkdownAnswer = memo(function MarkdownAnswer({
         dangerouslySetInnerHTML={{ __html: html }}
       />
       {preview && sources[preview.citation - 1] ? (
-        <CitationPreview x={preview.x} y={preview.y} source={sources[preview.citation - 1]} />
+        <CitationPreview x={preview.x} y={preview.y} citation={preview.citation} source={sources[preview.citation - 1]} />
       ) : null}
     </>
   );
@@ -393,9 +397,9 @@ const MarkdownAnswer = memo(function MarkdownAnswer({
 /* -------------------------------------------------------------------------- */
 
 const DEPTH_PRESETS = [
-  { id: 'fast', label: 'Fast', topK: 5, hint: 'Quick scan · 5 passages' },
-  { id: 'balanced', label: 'Balanced', topK: 8, hint: 'Default depth · 8 passages' },
-  { id: 'thorough', label: 'Thorough', topK: 12, hint: 'Wider search · 12 passages' },
+  { id: 'fast', label: 'Fast (5)', topK: 5, passes: 2, hint: 'Reads top 5 matching passages across up to 2 search passes.' },
+  { id: 'balanced', label: 'Balanced (8)', topK: 8, passes: 3, hint: 'Reads top 8 matching passages across up to 3 search passes.' },
+  { id: 'thorough', label: 'Thorough (12)', topK: 12, passes: 4, hint: 'Reads top 12 matching passages across up to 4 search passes.' },
 ] as const;
 
 function depthPresetForTopK(topK: number): (typeof DEPTH_PRESETS)[number] {
@@ -439,7 +443,7 @@ function QueryControls({
         aria-expanded={open}
         aria-haspopup="true"
         disabled={disabled}
-        title={`Search depth: ${activePreset.label} (${activePreset.hint})`}
+        title={activePreset.hint}
         className={cx(
           'inline-flex h-7 items-center gap-1.5 rounded-pill border px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
           open
@@ -449,7 +453,7 @@ function QueryControls({
         )}
       >
         <SlidersHorizontal className="h-3 w-3 shrink-0" strokeWidth={2.2} />
-        <span>{activePreset.label}</span>
+        <span>Depth · {activePreset.label}</span>
       </button>
 
       <AnimatePresence>
@@ -460,14 +464,14 @@ function QueryControls({
             exit={{ opacity: 0, y: 4, scale: 0.98 }}
             transition={SPRING_SNAPPY}
             role="dialog"
-            aria-label="Query controls"
-            className="absolute bottom-full left-0 z-30 mb-2 w-[268px] rounded-lg border border-hairline bg-elevated p-3 shadow-card"
+            aria-label="Search depth"
+            className="absolute bottom-full left-0 z-40 mb-2 w-[292px] rounded-lg border border-hairline bg-[var(--bg-elevated)] p-3 shadow-card"
           >
             <p className="mb-1 text-[9.5px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
               Search depth
             </p>
             <p className="mb-2.5 text-[10.5px] leading-snug text-ink-muted">
-              Controls how many passages are retrieved before the answer is written.
+              Reads top N matching passages across up to M search passes.
             </p>
 
             <div className="flex flex-col gap-1.5">
@@ -478,7 +482,7 @@ function QueryControls({
                     key={preset.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => onChange({ ...value, top_k: preset.topK, max_cycles: DEFAULT_ASK_CONTROLS.max_cycles, enforce_guardrails: true })}
+                    onClick={() => onChange({ ...value, top_k: preset.topK, max_cycles: preset.passes, enforce_guardrails: true })}
                     className={cx(
                       'flex items-center justify-between rounded-md border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
                       active
@@ -486,9 +490,9 @@ function QueryControls({
                         : 'border-hairline bg-canvas text-ink hover:border-accent/20 hover:bg-subtle',
                     )}
                   >
-                    <span className="text-[11px] font-medium">{preset.label}</span>
+                    <span className="text-[11px] font-medium">{preset.label.replace(/ \(\d+\)/, '')}</span>
                     <span className={cx('text-[10px]', active ? 'text-accent/80' : 'text-ink-faint')}>
-                      {preset.hint}
+                      Top {preset.topK} · up to {preset.passes} passes
                     </span>
                   </button>
                 );
@@ -679,8 +683,8 @@ function Hero({
         </h1>
 
         <p className="max-w-xl text-balance text-[13.5px] leading-relaxed text-ink-muted">
-          Meridian retrieves relevant chunks, generates an answer, then verifies its citations.
-          Open any citation to inspect the exact chunk it came from.
+          Meridian retrieves relevant passages, generates an answer, then verifies its citations.
+          Open any citation to inspect the exact passage it came from.
         </p>
       </div>
 
@@ -804,6 +808,7 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
         stage.id === 'verification' ? { ...stage, status: 'skipped', detail: stage.detail ?? 'skipped' } : stage,
       )
     : message.pipeline;
+  const [traceOpen, setTraceOpen] = useState(false);
 
   return (
     <motion.div
@@ -812,17 +817,48 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
       animate="animate"
       className="flex flex-col gap-2.5"
     >
-      <PipelinePulse
-        stages={displayPipeline}
-        streaming={streaming}
-        startedAt={message.startedAt}
-        elapsedMs={latency}
-        degradedReason={degradedReason}
-        className="self-start"
-      />
+      {streaming ? (
+        <PipelinePulse
+          stages={displayPipeline}
+          streaming={streaming}
+          startedAt={message.startedAt}
+          elapsedMs={latency}
+          degradedReason={degradedReason}
+          className="self-start"
+        />
+      ) : displayPipeline.length > 0 ? (
+        <div className="self-start">
+          <button
+            type="button"
+            onClick={() => setTraceOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-pill border border-hairline bg-subtle/50 px-2.5 py-1 text-[10.5px] font-medium text-ink-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            aria-expanded={traceOpen}
+          >
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-ok" aria-hidden="true" />
+            <span>Answer ready</span>
+            <span className="tabular text-ink-faint">{formatMs(latency ?? response?.execution_time_ms ?? 0)}</span>
+            <span className="text-ink-faint">{traceOpen ? '▾' : '▸'}</span>
+          </button>
+          {traceOpen ? (
+            <div className="mt-2">
+              <PipelinePulse
+                stages={displayPipeline}
+                streaming={false}
+                startedAt={message.startedAt}
+                elapsedMs={latency}
+                degradedReason={degradedReason}
+                className="self-start"
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
-      <div className="rounded-lg border border-hairline bg-elevated/80 p-3.5 shadow-hairline backdrop-blur-xl">
+      <div className="rounded-lg border border-hairline bg-elevated p-4 shadow-hairline sm:p-5">
         <div className="mb-3 flex flex-wrap items-center gap-1.5">
+          {mockServing ? (
+            <StatusBadge tone="warn" size="sm" label="Offline preview (extractive mock)" />
+          ) : null}
           {refusalKind === 'refused' ? (
             <StatusBadge tone="fail" size="sm" label="Refused" />
           ) : refusalKind === 'insufficient' ? (
@@ -845,7 +881,7 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
           <div className="ml-auto flex items-center gap-2 text-[10px] text-ink-faint">
             {response ? (
               <>
-                <span className="tabular">{pluralize(response.cycle_count, 'cycle')}</span>
+                <span className="tabular">{pluralize(response.cycle_count, 'search pass', 'search passes')}</span>
                 <span className="opacity-40">·</span>
                 <span className="tabular">{formatMs(latency ?? response.execution_time_ms)}</span>
                 {model ? (
@@ -879,7 +915,7 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
           </div>
         ) : null}
 
-        <div role="status" aria-live="polite">
+        <div role="status" aria-live="polite" className="mx-auto max-w-[72ch]">
           {message.content.length > 0 ? (
             <MarkdownAnswer
               content={message.content}
@@ -901,24 +937,21 @@ function AssistantTurn({ message, onCitation, onOpenLens }: AssistantTurnProps) 
           </p>
         ) : null}
 
-        <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2.5">
+        <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-hairline pt-3">
           <LensButton
             icon={Files}
-            label={`Evidence · ${citedCount} cited · ${sources.length} retrieved`}
+            label={`Sources · ${citedCount} cited · ${sources.length} retrieved`}
             onClick={() => onOpenLens(message.id, 'cited')}
             accent
           />
-          {mockServing ? (
-            <StatusBadge tone="warn" size="sm" label="Mock · offline simulation" />
-          ) : null}
           <LensButton
             icon={FlaskConical}
-            label="Retrieval Lab"
+            label="Search Inspector"
             onClick={() => onOpenLens(message.id, 'lab')}
           />
           <LensButton
             icon={ShieldCheck}
-            label="Guardrail Check"
+            label="Safety Check"
             onClick={() => onOpenLens(message.id, 'guardrails')}
           />
           {response?.trace_id ? (
@@ -948,10 +981,10 @@ function LensButton({
       type="button"
       onClick={onClick}
       className={cx(
-        'inline-flex h-6 items-center gap-1 rounded-pill border px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+        'inline-flex items-center gap-1 rounded-pill border text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
         accent
-          ? 'border-accent/25 bg-accent-soft text-accent hover:border-accent/50'
-          : 'border-hairline bg-subtle/60 text-ink-muted hover:text-ink',
+          ? 'h-7 border-accent/25 bg-accent-soft px-2.5 text-accent hover:border-accent/50'
+          : 'h-6 border-transparent bg-transparent px-1.5 text-ink-muted hover:bg-subtle hover:text-ink',
       )}
     >
       <Icon className="h-2.5 w-2.5" strokeWidth={2.4} />

@@ -700,7 +700,7 @@ export function VaultView() {
         if (drawer.documentId === target.id) setDrawer({ open: false, documentId: null });
       } else {
         await apiFetch<unknown>('/v1/documents', { method: 'DELETE' });
-        pushToast('ok', 'Vault cleared');
+        pushToast('ok', 'Library cleared');
         setDrawer({ open: false, documentId: null });
       }
       setConfirm(null);
@@ -731,10 +731,10 @@ export function VaultView() {
       >
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.035em] text-ink">
-            Corpus
+            Library
           </h1>
           <p className="max-w-xl text-[12.5px] leading-relaxed text-ink-muted">
-            Ingest, inspect and retire the documents Meridian retrieves from.
+            Ingest, inspect, and retire the documents Meridian searches.
           </p>
         </div>
 
