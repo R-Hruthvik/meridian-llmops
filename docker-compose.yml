@@ -1,0 +1,19 @@
+# Qdrant server for VECTOR_BACKEND=qdrant (server mode).
+# Embedded mode (VECTOR_BACKEND=qdrant_local) needs no container.
+# Image pinned to the version used by CI (Qdrant Server Parity).
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.11.3
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c '</dev/tcp/localhost/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  qdrant_data:
