@@ -72,6 +72,7 @@ vi.mock('../src/features/settings/SettingsView', () => ({ default: () => <div>Se
 afterEach(() => {
   document.body.style.overflow = '';
   document.body.removeAttribute('data-meridian-view');
+  window.history.replaceState(null, '', '#/ask');
 });
 
 describe('AmbientBackdrop', () => {
@@ -192,6 +193,27 @@ describe('App navigation drawer isolation', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Evidence lens' })).toBeNull();
     });
-    expect(screen.getByText('Ops stub')).toBeTruthy();
+    expect(await screen.findByText('Ops stub')).toBeTruthy();
+  });
+});
+
+describe('App hash routing (#47)', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '#/ask');
+  });
+
+  it('deep-links to the view in the hash and pushes history on navigate', async () => {
+    window.history.replaceState(null, '', '#/ops');
+    render(<App />);
+
+    expect(await screen.findByText('Ops stub')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    await waitFor(() => expect(window.location.hash).toBe('#/settings'));
+
+    // Back button: hashchange restores the previous view.
+    window.history.replaceState(null, '', '#/ops');
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await waitFor(() => expect(screen.getByText('Ops stub')).toBeTruthy());
   });
 });
