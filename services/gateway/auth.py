@@ -5,13 +5,14 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import Header, HTTPException, status
+from fastapi import Header, HTTPException, Request, status
 
 from packages.core.config import get_settings
 
@@ -218,45 +219,67 @@ def _authenticate(api_key: str | None, tenant_header: str | None) -> AuthIdentit
     return identity
 
 
-async def _apply_rate_limit(identity: AuthIdentity) -> None:
+_INGEST_PATHS = frozenset({"/v1/ingest", "/v1/documents", "/v1/documents/seed-samples"})
+
+
+def _rate_bucket(request: Request | None) -> str:
+    if request is not None and request.method == "POST" and request.url.path in _INGEST_PATHS:
+        return "ingest"
+    return "default"
+
+
+async def _apply_rate_limit(identity: AuthIdentity, request: Request | None = None) -> None:
     settings = get_settings()
-    now = time.time()
-    capacity = float(settings.rate_limit_per_minute)
+    bucket = _rate_bucket(request)
+    capacity_value = (
+        settings.ingest_rate_limit_per_minute
+        if bucket == "ingest"
+        else settings.rate_limit_per_minute
+    )
+    capacity = float(capacity_value)
     refill_rate = capacity / 60.0
+    key = f"{identity.key_id}:{bucket}"
+    now = time.time()
     async with _rate_lock:
-        stale_keys = [key for key, (_, ts) in _rate_limits.items() if now - ts > _RATE_LIMIT_TTL]
-        for key in stale_keys:
-            del _rate_limits[key]
-        tokens, last_time = _rate_limits.get(identity.key_id, (capacity, now))
+        stale_keys = [k for k, (_, ts) in _rate_limits.items() if now - ts > _RATE_LIMIT_TTL]
+        for stale in stale_keys:
+            del _rate_limits[stale]
+        tokens, last_time = _rate_limits.get(key, (capacity, now))
         tokens = min(capacity, tokens + (now - last_time) * refill_rate)
         if tokens < 1.0:
-            _rate_limits[identity.key_id] = (tokens, now)
+            _rate_limits[key] = (tokens, now)
+            retry_after = max(1, math.ceil((1.0 - tokens) / refill_rate)) if refill_rate else 60
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded. Max {settings.rate_limit_per_minute} req/min.",
+                detail=f"Rate limit exceeded. Max {capacity_value} req/min.",
+                headers={"Retry-After": str(retry_after)},
             )
-        _rate_limits[identity.key_id] = (tokens - 1.0, now)
+        _rate_limits[key] = (tokens - 1.0, now)
 
 
 async def require_user(
     x_api_key: str | None = Header(None, alias="X-API-Key"),
     x_tenant_id: str | None = Header(None, alias="X-Tenant-Id"),
+    *,
+    request: Request,
 ) -> str:
     """Authenticate any configured API key and return its server-assigned tenant."""
     identity = _authenticate(x_api_key, x_tenant_id)
-    await _apply_rate_limit(identity)
+    await _apply_rate_limit(identity, request)
     return identity.tenant_id
 
 
 async def require_admin(
     x_api_key: str | None = Header(None, alias="X-API-Key"),
     x_tenant_id: str | None = Header(None, alias="X-Tenant-Id"),
+    *,
+    request: Request,
 ) -> str:
     """Authenticate an admin key and return its server-assigned tenant."""
     identity = _authenticate(x_api_key, x_tenant_id)
     if identity.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
-    await _apply_rate_limit(identity)
+    await _apply_rate_limit(identity, request)
     return identity.tenant_id
 
 

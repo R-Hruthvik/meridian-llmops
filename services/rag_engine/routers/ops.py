@@ -121,7 +121,7 @@ async def health_check(
     if x_api_key is None:
         return response
 
-    tenant_id = await require_user(x_api_key=x_api_key, x_tenant_id=x_tenant_id)
+    tenant_id = await require_user(x_api_key=x_api_key, x_tenant_id=x_tenant_id, request=request)
     return {
         **response,
         # Non-admin storage summary on this already user-accessible response:
