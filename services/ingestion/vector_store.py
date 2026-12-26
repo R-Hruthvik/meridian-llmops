@@ -176,12 +176,12 @@ class QdrantChunkStore:
     ) -> dict[str, dict[str, Any]]:
         """Verify written points and purge stale ones for one document.
 
-        Fast path (#264): probe only the expected and legacy point ids —
-        a fresh document has no other points, so no filter scroll. The
-        comprehensive scroll purge runs only when legacy points are
-        detected on a cold cache (pre-tenant migration), preserving the
-        exact-set guarantee there. Warm-cache rewrites purge from the
-        ids this instance previously wrote for the document.
+        Fast path (#264): probe only the expected and legacy point ids, and
+        skip the filter scroll once this instance knows the document's ids.
+        A cold cache always scrolls the document and purges every id that is
+        not expected: pre-tenant points and stale tenant_v2 points written
+        before this process existed both survive a re-ingest otherwise.
+        Warm-cache rewrites purge from the ids this instance previously wrote.
         """
         expected_points = {point_id(chunk_id, tenant) for chunk_id in expected_chunks}
         legacy_points = {legacy_point_id(chunk_id) for chunk_id in expected_chunks}
@@ -194,7 +194,7 @@ class QdrantChunkStore:
             with_vectors=False,
         )
         probed_by_id = {str(record.id): record for record in probed}
-        if known is None and (set(probed_by_id) & legacy_points):
+        if known is None:
             records = self._records(self._filter(tenant, document))
             stale = [
                 record.id for record in records if str(record.id) not in expected_points
