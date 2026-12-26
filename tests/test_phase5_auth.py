@@ -38,19 +38,19 @@ def test_missing_and_wrong_keys_are_rejected(mapped_keys):
 
 
 def test_tenant_is_derived_from_key_and_mismatched_header_is_logged(mapped_keys, caplog):
-    tenant = asyncio.run(auth.require_user("user-key-for-tests", "spoofed-tenant"))
+    tenant = asyncio.run(auth.require_user("user-key-for-tests", "spoofed-tenant", request=None))
     assert tenant == "tenant-a"
     assert "Ignoring mismatched X-Tenant-Id" in caplog.text
 
 
 def test_user_key_cannot_access_admin_dependency(mapped_keys):
     with pytest.raises(HTTPException) as error:
-        asyncio.run(auth.require_admin("user-key-for-tests", None))
+        asyncio.run(auth.require_admin("user-key-for-tests", None, request=None))
     assert error.value.status_code == 403
 
 
 def test_admin_api_key_is_accepted(mapped_keys):
-    assert asyncio.run(auth.require_admin("admin-key-for-tests", "spoofed")) == "operations"
+    assert asyncio.run(auth.require_admin("admin-key-for-tests", "spoofed", request=None)) == "operations"
 
 
 def test_rate_limit_starts_with_configured_capacity(mapped_keys, monkeypatch):
@@ -83,7 +83,7 @@ def test_rate_limit_starts_with_configured_capacity(mapped_keys, monkeypatch):
         statuses = []
         for _ in range(4):
             try:
-                await auth.require_user("user-key-for-tests", None)
+                await auth.require_user("user-key-for-tests", None, request=None)
                 statuses.append(200)
             except HTTPException as error:
                 statuses.append(error.status_code)
@@ -94,6 +94,36 @@ def test_rate_limit_starts_with_configured_capacity(mapped_keys, monkeypatch):
         assert buckets.initial_bucket[0] == 3
     finally:
         get_settings.cache_clear()
+
+
+def test_ingest_requests_use_separate_rate_limit_bucket(mapped_keys, monkeypatch):
+    from types import SimpleNamespace
+
+    from packages.core.settings import get_settings
+
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "2")
+    monkeypatch.setenv("INGEST_RATE_LIMIT_PER_MINUTE", "4")
+    get_settings.cache_clear()
+    auth._rate_limits.clear()
+    ingest_req = SimpleNamespace(method="POST", url=SimpleNamespace(path="/v1/ingest"))
+    try:
+        # Default bucket exhausts at 2...
+        for _ in range(2):
+            asyncio.run(auth.require_user("user-key-for-tests", None, request=None))
+        with pytest.raises(HTTPException) as default_error:
+            asyncio.run(auth.require_user("user-key-for-tests", None, request=None))
+        assert default_error.value.status_code == 429
+        assert "Retry-After" in default_error.value.headers
+        # ...while the same key still has its full ingest bucket.
+        for _ in range(4):
+            asyncio.run(auth.require_user("user-key-for-tests", None, request=ingest_req))
+        with pytest.raises(HTTPException) as ingest_error:
+            asyncio.run(auth.require_user("user-key-for-tests", None, request=ingest_req))
+        assert ingest_error.value.status_code == 429
+        assert "Max 4 req/min" in ingest_error.value.detail
+    finally:
+        get_settings.cache_clear()
+        auth._rate_limits.clear()
 
 
 def test_http_auth_returns_401_and_403(mapped_keys):
@@ -233,7 +263,7 @@ def test_configured_keys_invalidates_on_settings_change(mapped_keys, monkeypatch
 def test_configured_keys_cache_preserves_rate_limit_state(mapped_keys, monkeypatch):
     from packages.core.settings import get_settings
 
-    asyncio.run(auth.require_user("user-key-for-tests", None))
+    asyncio.run(auth.require_user("user-key-for-tests", None, request=None))
     rate_limits = auth._rate_limits
     monkeypatch.setenv(
         "API_KEYS",
