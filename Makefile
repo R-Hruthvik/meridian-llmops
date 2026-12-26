@@ -1,4 +1,4 @@
-.PHONY: help setup up ingest retrieval-check test eval reindex cli-test
+.PHONY: help setup up ingest retrieval-check bench-baseline test eval reindex cli-test
 
 DIR ?= sample_docs
 EVAL_DOCS ?= evals/fixtures
@@ -10,6 +10,7 @@ help:
 	  'up              Start Qdrant with Docker Compose (requires docker-compose.yml)' \
 	  'ingest DIR=...  Ingest files from a directory (default: sample_docs)' \
 	  'retrieval-check Run the retrieval smoke check' \
+	  'bench-baseline  Run the retrieval benchmark baseline' \
 	  'test            Run tests/ and evals/ with pytest' \
 	  'eval            Run the golden retrieval evaluation against thresholds' \
 	  'reindex         Rebuild the configured Qdrant collection'
