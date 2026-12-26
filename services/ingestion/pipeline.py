@@ -23,7 +23,7 @@ from services.ingestion.chunker import (
     embedded_text,
 )
 from services.ingestion.embedder import Embedder
-from services.ingestion.manifest import IndexManifest, write_manifest
+from services.ingestion.manifest import IndexManifest, read_manifest, write_manifest
 from services.ingestion.parsers import parse_file, parse_text
 from services.ingestion.storage import DocumentStorageManager
 from services.ingestion.vector_store import QdrantChunkStore
@@ -156,11 +156,19 @@ class IngestionPipeline:
             if previous_id is not None and previous_id != doc_id:
                 previous = self.storage.get_document(previous_id)
                 previous_chunks = len(previous.get("chunks", [])) if previous else 0
-                final_count = len(self.storage.load_all_chunks()) - previous_chunks
+                prev_total = self._manifest_chunk_count()
+                final_count = (
+                    prev_total + len(chunks) - previous_chunks
+                    if prev_total is not None
+                    else len(self.storage.load_all_chunks()) - previous_chunks
+                )
                 self._publish_manifest(chunk_count=final_count)
                 self._delete_document(previous_id, publish_manifest=False)
             else:
-                self._publish_manifest()
+                prev_total = self._manifest_chunk_count()
+                self._publish_manifest(
+                    chunk_count=prev_total + len(chunks) if prev_total is not None else None
+                )
         except Exception as error:
             self._rollback(doc_id, tenant_id)
             if previous_id is not None:
@@ -255,14 +263,25 @@ class IngestionPipeline:
                     content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 )
                 created_at = meta_record.get("created_at", "")
+                prev_total = self._manifest_chunk_count()
+                previous_chunks = 0
                 if previous_id is not None and previous_id != doc_id:
+                    previous_doc = self.storage.get_document(previous_id, tenant_id=tenant_id)
+                    previous_chunks = (
+                        len(previous_doc.get("chunks", [])) if previous_doc else 0
+                    )
                     try:
                         self._delete_document(
                             previous_id, publish_manifest=False, tenant_id=tenant_id
                         )
                     except Exception:  # noqa: BLE001
                         logger.warning("Could not delete previous document %s", previous_id)
-                self._publish_manifest()
+                        previous_chunks = 0
+                self._publish_manifest(
+                    chunk_count=prev_total - previous_chunks + len(chunks)
+                    if prev_total is not None
+                    else None
+                )
         except Exception as error:
             self._rollback(doc_id, tenant_id)
             raise IngestionError(f"Failed to ingest text {title!r}: {error}") from error
@@ -323,6 +342,11 @@ class IngestionPipeline:
             self.storage.remove_document_files(doc_id)
         except Exception as error:  # noqa: BLE001 - preserve the original ingestion failure
             logger.error("Rollback could not remove disk files for %s: %s", doc_id, error)
+
+    def _manifest_chunk_count(self) -> int | None:
+        """Last published chunk total (O(1)); None when no manifest exists."""
+        manifest = read_manifest(self.storage.root_dir)
+        return manifest.chunk_count if manifest is not None else None
 
     def _publish_manifest(self, chunk_count: int | None = None) -> None:
         """Record index provenance after every successful mutation of disk chunks.
@@ -411,7 +435,12 @@ class IngestionPipeline:
                 disk_snapshot.append((path, path.read_bytes()))
         try:
             if publish_manifest:
-                remaining_count = len(self.storage.load_all_chunks()) - len(doc.get("chunks", []))
+                prev_total = self._manifest_chunk_count()
+                remaining_count = (
+                    prev_total - len(doc.get("chunks", []))
+                    if prev_total is not None
+                    else len(self.storage.load_all_chunks()) - len(doc.get("chunks", []))
+                )
                 self._publish_manifest(chunk_count=remaining_count)
             # Keep the catalog and original available if Qdrant rejects deletion.
             self.vector_store.delete_document(doc_id, tenant_id=tenant_id)

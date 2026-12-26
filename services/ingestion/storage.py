@@ -59,6 +59,14 @@ class DocumentStorageManager:
         self.chunks_dir = self.root_dir / "chunks"
         self.originals_dir = self.root_dir / "originals"
 
+        # Lazily built (tenant, hash) / (tenant, source) -> doc_id indexes so
+        # duplicate/filename lookups are O(1) instead of a metadata scan per
+        # ingest (#264). Built once on first use; kept in sync on save/delete
+        # through this instance. External writers while this process runs are
+        # not observed (same single-process assumption as the BM25 corpus).
+        self._hash_index: dict[tuple[str, str], str] | None = None
+        self._filename_index: dict[tuple[str, str], str] | None = None
+
         # Ensure all dedicated storage directories exist
         self.root_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         for d in (self.docs_dir, self.meta_dir, self.chunks_dir, self.originals_dir):
@@ -137,33 +145,63 @@ class DocumentStorageManager:
         }
         meta_file_path = self.meta_dir / f"{doc.id}.json"
         atomic_write_bytes(meta_file_path, json.dumps(meta_record, indent=2).encode("utf-8"))
+        self._index_document(meta_record)
 
         return meta_record
 
-    def find_duplicate(self, content_hash: str, tenant_id: str) -> str | None:
-        """Return the document_id of an existing document with the same content hash."""
+    def _ensure_indexes(self) -> None:
+        if self._hash_index is not None and self._filename_index is not None:
+            return
+        self._hash_index = {}
+        self._filename_index = {}
         for meta_file in self.meta_dir.glob("*.json"):
             try:
                 data = json.loads(meta_file.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if (
-                data.get("content_hash") == content_hash
-                and data.get("tenant_id", "default") == tenant_id
-            ):
-                return str(data["id"])
-        return None
+            self._index_document(data, _build=True)
+
+    def _index_document(self, record: dict, *, _build: bool = False) -> None:
+        if not _build and (self._hash_index is None or self._filename_index is None):
+            return
+        doc_id = str(record.get("id") or "")
+        if not doc_id:
+            return
+        tenant = str(record.get("tenant_id", "default"))
+        hash_index, filename_index = self._hash_index, self._filename_index
+        if hash_index is None or filename_index is None:
+            return
+        # Drop stale keys for a re-saved document id before re-indexing.
+        # Skipped during the initial build (fresh indexes, unique doc ids).
+        if not _build:
+            for index in (hash_index, filename_index):
+                for key in [k for k, v in index.items() if v == doc_id]:
+                    del index[key]
+        content_hash = record.get("content_hash")
+        if content_hash:
+            hash_index[(tenant, str(content_hash))] = doc_id
+        source = record.get("source")
+        if source:
+            filename_index[(tenant, str(source))] = doc_id
+
+    def _deindex_document(self, doc_id: str) -> None:
+        for index in (self._hash_index, self._filename_index):
+            if index is None:
+                continue
+            for key in [k for k, v in index.items() if v == doc_id]:
+                del index[key]
+
+    def find_duplicate(self, content_hash: str, tenant_id: str) -> str | None:
+        """Return the document_id of an existing document with the same content hash."""
+        self._ensure_indexes()
+        assert self._hash_index is not None
+        return self._hash_index.get((tenant_id, content_hash))
 
     def find_by_filename(self, filename: str, tenant_id: str) -> str | None:
         """Return the document_id stored under this exact filename for the tenant."""
-        for meta_file in self.meta_dir.glob("*.json"):
-            try:
-                data = json.loads(meta_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if data.get("source") == filename and data.get("tenant_id", "default") == tenant_id:
-                return str(data["id"])
-        return None
+        self._ensure_indexes()
+        assert self._filename_index is not None
+        return self._filename_index.get((tenant_id, filename))
 
     def list_documents(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
         """Scans storage/metadata/ and returns all stored documents sorted by creation date."""
@@ -319,6 +357,7 @@ class DocumentStorageManager:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             meta = {}
+        self._deindex_document(doc_id)
         # The metadata write is last, so a failed save may leave an original
         # without a catalog record. Find it by document id as well.
         for document_dir in self.originals_dir.glob(f"*/{doc_id}"):

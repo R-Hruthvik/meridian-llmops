@@ -127,6 +127,7 @@ class HybridRetriever:
         self._embed_lock = threading.Semaphore(2)
         self._session_chunks: dict[str, list[str]] = {}  # session_id -> list of chunk_ids seen
         self._session_lock = threading.Lock()
+        self._dirty_tenants: set[str] = set()
 
     def update_chunks(
         self, chunks: list[Chunk], tenant_id: str | None = None
@@ -147,6 +148,25 @@ class HybridRetriever:
                 update(chunks, tenant_id=tenant_id)
             else:  # foreign index object without tenant support: legacy replace
                 self.bm25_index = BM25Index(chunks)
+        if tenant_id is None:
+            self._dirty_tenants.clear()
+        else:
+            self._dirty_tenants.discard(str(tenant_id))
+
+    def mark_tenant_dirty(self, tenant_id: str) -> None:
+        """Defer this tenant's lexical refresh until the next retrieve (#264).
+
+        Ingest endpoints mark instead of rebuilding per request, so a burst
+        of uploads pays one O(corpus) BM25 rebuild, not one per request.
+        """
+        self._dirty_tenants.add(str(tenant_id))
+
+    def _flush_dirty_tenants(self) -> None:
+        if not self._dirty_tenants or self.vector_store is None:
+            return
+        dirty = sorted(self._dirty_tenants)
+        for tenant in dirty:
+            self.update_chunks(self.vector_store.get_all_chunks(tenant), tenant_id=tenant)
 
     def record_session_chunks(self, session_id: str, chunk_ids: list[str]) -> None:
         """Record chunks seen in a session for grouping bias."""
@@ -337,6 +357,7 @@ class HybridRetriever:
         if top_k is None:
             top_k = default_retrieval_top_k()
         pool = self.pool_size(top_k)
+        self._flush_dirty_tenants()
         # None follows the configured reranker; False disables it for this call.
         reranker = self.reranker if rerank is not False else None
         timings: dict[str, float] = {
