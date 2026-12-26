@@ -46,6 +46,14 @@ const VIEW_LABELS: Record<NavView, string> = {
   settings: 'Gateway settings',
 };
 
+const NAV_VIEWS: readonly NavView[] = ['ask', 'vault', 'ops', 'settings'];
+
+/** Parse `#/<view>` (optional trailing segments ignored); default `ask`. */
+export function viewFromHash(hash: string = window.location.hash): NavView {
+  const segment = hash.replace(/^#\/?/, '').split('/')[0];
+  return (NAV_VIEWS as readonly string[]).includes(segment) ? (segment as NavView) : 'ask';
+}
+
 /* -------------------------------------------------------------------------- */
 /* Suspense fallback                                                          */
 /* -------------------------------------------------------------------------- */
@@ -80,8 +88,25 @@ function ViewFallback({ label }: { label: string }) {
 /* -------------------------------------------------------------------------- */
 
 export function App() {
-  const [activeView, setActiveView] = useState<NavView>('ask');
+  const [activeView, setActiveView] = useState<NavView>(() => viewFromHash());
   const ActiveView = VIEWS[activeView];
+
+  /* URL is the source of truth for section: back/forward and deep links. */
+  useEffect(() => {
+    const onHashChange = () => setActiveView(viewFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    if (!window.location.hash) {
+      window.history.replaceState(null, '', `#/${viewFromHash()}`);
+    }
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const navigate = (view: NavView) => {
+    setActiveView(view);
+    if (viewFromHash() !== view) {
+      window.history.pushState(null, '', `#/${view}`);
+    }
+  };
 
   /* Ask stays mounted (state + stream survive navigation) but renders
      directly in the document, so the welcome hero is part of the first paint —
@@ -108,9 +133,9 @@ export function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <StudioShell activeView={activeView} onNavigate={setActiveView}>
+      <StudioShell activeView={activeView} onNavigate={navigate}>
         <div data-view="ask" hidden={activeView !== 'ask'} className={activeView === 'ask' ? undefined : 'hidden'}>
-          <AskView onOpenSettings={() => setActiveView('settings')} />
+          <AskView onOpenSettings={() => navigate('settings')} />
         </div>
         {activeView !== 'ask' ? (
           <div data-view={activeView}>
