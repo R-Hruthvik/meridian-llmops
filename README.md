@@ -112,7 +112,7 @@ Offline ablation re-run on 42 answerable cases (same 50-case golden dataset; 8 u
 
 `make eval` (50-case gate, `evals/thresholds.json`) passes on v0.3.1: hit@5 1.0, mrr 0.877, unanswerable_accuracy 1.0. This is separate from `make retrieval-check` (smoke set, 35 indexed points, MRR 0.947). Hybrid RRF beats either single retriever on hit@1 and MRR.
 
-The web UI surfaces Ask, Library, System, and Settings, with Sources / Answer Breakdown, Search Inspector, and Safety Check panels. The `mock` provider is an offline extractive preview (`preview_mode: extractive_mock`): it quotes the top retrieved passages as cited bullets and refuses honestly when context is insufficient. It is not a substitute for a configured real model.
+The web UI surfaces Ask, Library, System, and Settings, with Sources / Answer Breakdown, Search Inspector, and Safety Check panels. There is no mock/offline provider: answers require a configured real LLM provider. When no provider is configured, `/v1/query` fails closed with HTTP 503 `provider_not_configured` (the UI shows an unconfigured banner/error with a Settings link); `/v1/retrieve`, document, and settings endpoints keep working. A saved legacy `mock` provider is ignored with a warning and treated as unconfigured; `POST /v1/settings/llm` with `provider: "mock"` returns HTTP 400.
 
 Docker runtime was not verified (image build was network-blocked in the verification environment). No mobile/axe audit claims.
 
