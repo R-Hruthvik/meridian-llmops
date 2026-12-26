@@ -87,17 +87,19 @@ and disk records, and checks a manifest for embedding/chunker consistency.
 
 `QueryResponse.verified` is true only when `verification.status == "supported"`.
 A citation check therefore never presents itself as factual verification, and
-a mock or refused answer does not become `verified` without a real judge pass.
+a refused answer does not become `verified` without a real judge pass.
 
 ## Provider layer
 
 `services/gateway/client.py` is the provider client used by the RAG engine and
 gateway. It resolves provider configuration, streams or completes chat calls,
-normalizes usage, and records what actually served the request. The `mock`
-provider is deterministic and offline: it cites numbered sources, needs no key,
-and reports `serving_provider="mock"` with `deterministic-mock-v1`. Provider
-failures surface through `degraded_reason` rather than silently claiming a
-fresh model response.
+normalizes usage, and records what actually served the request. There is no
+mock/offline provider: without a configured real provider (credential and,
+for `custom`, base URL), query paths fail closed with HTTP 503
+`provider_not_configured` before generation. A persisted legacy `mock`
+provider is normalized away with a warning and treated as unconfigured.
+Provider failures surface through `degraded_reason` rather than silently
+claiming a fresh model response.
 
 ## Configuration and security
 

@@ -1,6 +1,6 @@
 [project]
 name = "meridian-llmops"
-version = "0.3.1"
+version = "0.4.0"
 description = "Production-grade Enterprise LLMOps Platform: Self-Healing Agentic RAG, AI Gateway Guardrails, & Continuous CI/CD Evaluation"
 readme = "README.md"
 requires-python = ">=3.11"

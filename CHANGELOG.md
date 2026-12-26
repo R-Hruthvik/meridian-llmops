@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+### Changed (breaking)
+
+- Removed the shipped mock/offline provider (`mock`, `deterministic-mock-v1`, `preview_mode`/`extractive_mock`). Answers now require a configured real LLM provider.
+- Unconfigured provider fails closed: `/v1/query` returns HTTP 503 `provider_not_configured` before generation; `/v1/retrieve`, document, and settings endpoints remain available. The web UI shows an unconfigured banner/error panel instead of a fake answer.
+- Saved legacy `mock` settings are ignored with a warning and treated as unconfigured; `POST /v1/settings/llm` with `provider: "mock"` returns HTTP 400.
+- Bumped package version to 0.4.0.
+
+### Notes
+
+- Tests use a test-only transport double (`tests/fakes/llm_transport.py`); it is not shipped application code.
+
 ## [0.3.1] - 2026-12-25
 
 ### Changed
@@ -42,7 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker Compose for Qdrant, ingestion and evaluation scripts.
 - Documentation: README, runbook, ADRs.
 
-[Unreleased]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/R-Hruthvik/meridian-llmops/releases/tag/v0.1.0
