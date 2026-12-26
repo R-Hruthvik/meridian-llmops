@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1-stable] - 2026-12-26
+
+### Fixed
+
+- Ingestion cold-cache upsert now purges stale Qdrant points for the document before writing, so re-ingests after restart do not leave orphan vectors.
+- Validation rejects whitespace-only queries and binary text uploads (#260).
+- Separate ingest rate-limit bucket with `Retry-After` (#262).
+- Amortized lexical refresh and removed per-document O(N) scans during ingest (#265).
+- Deterministic embeddings and per-request nonce in the RAG path (#268).
+
+### Added
+
+- User-safe serving-model/LLM summary badge in Ask (#266).
+- Hash routing for web views with deep links and browser history (#261).
+
+### Changed
+
+- Restored a minimal Qdrant-only `docker-compose.yml`; Neo4j, LiteLLM, Langfuse, and app compose profiles removed (#263).
+- Refreshed README; aligned runbook and ADRs with the Qdrant-only compose definition and single-process contract.
+- Bumped package version to 0.4.1.
+
+### Notes
+
+- Single-process contract: the in-process BM25 index and rate limits assume one API process. Docker app runtime still not verified. Known limits are listed in README. No mobile/axe audit claims.
+
 ## [0.4.0] - 2026-12-26
 
 ### Changed (breaking)
@@ -56,7 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker Compose for Qdrant, ingestion and evaluation scripts.
 - Documentation: README, runbook, ADRs.
 
-[Unreleased]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.4.1-stable...HEAD
+[0.4.1-stable]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.4.0...v0.4.1-stable
 [0.4.0]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/R-Hruthvik/meridian-llmops/compare/v0.1.0...v0.3.0
