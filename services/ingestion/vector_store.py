@@ -55,6 +55,11 @@ class QdrantChunkStore:
         self.collection_name = collection_name
         self.dim = dim
         self._local_index_warning_emitted = False
+        # (tenant, document) -> point ids written through this instance.
+        # Lets whole-document rewrites purge stale points without a
+        # full-filter scroll on every upsert (#264); cold entries fall
+        # back to the scroll when legacy points are detected.
+        self._doc_point_ids: dict[tuple[str, str], set[str]] = {}
 
     def _check_schema(self, collection: models.CollectionInfo) -> None:
         vectors = collection.config.params.vectors
@@ -166,6 +171,70 @@ class QdrantChunkStore:
             raise ValueError("Qdrant hit is missing its chunk payload")
         return Chunk.model_validate({**payload, "id": payload["chunk_id"], "embedding": None})
 
+    def _reconcile_document(
+        self, tenant: str, document: str, expected_chunks: Mapping[str, Chunk]
+    ) -> dict[str, dict[str, Any]]:
+        """Verify written points and purge stale ones for one document.
+
+        Fast path (#264): probe only the expected and legacy point ids —
+        a fresh document has no other points, so no filter scroll. The
+        comprehensive scroll purge runs only when legacy points are
+        detected on a cold cache (pre-tenant migration), preserving the
+        exact-set guarantee there. Warm-cache rewrites purge from the
+        ids this instance previously wrote for the document.
+        """
+        expected_points = {point_id(chunk_id, tenant) for chunk_id in expected_chunks}
+        legacy_points = {legacy_point_id(chunk_id) for chunk_id in expected_chunks}
+        key = (tenant, document)
+        known = self._doc_point_ids.get(key)
+        probed = self.client.retrieve(
+            self.collection_name,
+            ids=list(expected_points | legacy_points),
+            with_payload=True,
+            with_vectors=False,
+        )
+        probed_by_id = {str(record.id): record for record in probed}
+        if known is None and (set(probed_by_id) & legacy_points):
+            records = self._records(self._filter(tenant, document))
+            stale = [
+                record.id for record in records if str(record.id) not in expected_points
+            ]
+            if stale:
+                result = self.client.delete(
+                    collection_name=self.collection_name,
+                    points_selector=models.PointIdsList(points=stale),
+                    wait=True,
+                )
+                self._require_completed(result)
+                records = self._records(self._filter(tenant, document))
+            stored = {
+                str((r.payload or {}).get("chunk_id")): r.payload or {} for r in records
+            }
+        else:
+            stale_ids = (set(probed_by_id) & legacy_points) - expected_points
+            if known is not None:
+                stale_ids |= known - expected_points
+            if stale_ids:
+                result = self.client.delete(
+                    collection_name=self.collection_name,
+                    points_selector=models.PointIdsList(points=sorted(stale_ids)),
+                    wait=True,
+                )
+                self._require_completed(result)
+            stored = {
+                str((record.payload or {}).get("chunk_id")): record.payload or {}
+                for point_id_str, record in probed_by_id.items()
+                if point_id_str in expected_points
+            }
+        if set(stored) != set(expected_chunks):
+            raise IndexWriteError(
+                f"Qdrant document {document!r} chunk mismatch: "
+                f"missing {sorted(set(expected_chunks) - set(stored))[:5]}, "
+                f"unexpected {sorted(set(stored) - set(expected_chunks))[:5]}"
+            )
+        self._doc_point_ids[key] = expected_points
+        return stored
+
     def upsert_chunks(
         self,
         chunks: list[Chunk],
@@ -213,27 +282,7 @@ class QdrantChunkStore:
                 self._require_completed(result)
             for (tenant, document), expected_chunks in expected.items():
                 if document_counts is None:
-                    records = self._records(self._filter(tenant, document))
-                    expected_points = {point_id(chunk_id, tenant) for chunk_id in expected_chunks}
-                    # Legacy (un-namespaced) ids for this tenant/document are never
-                    # expected, so they are purged as stale; the tenant/document
-                    # filter keeps other tenants' points out of this deletion.
-                    stale = [record.id for record in records if str(record.id) not in expected_points]
-                    if stale:
-                        result = self.client.delete(
-                            collection_name=self.collection_name,
-                            points_selector=models.PointIdsList(points=stale),
-                            wait=True,
-                        )
-                        self._require_completed(result)
-                        records = self._records(self._filter(tenant, document))
-                    stored = {str((r.payload or {}).get("chunk_id")): r.payload or {} for r in records}
-                    if set(stored) != set(expected_chunks):
-                        raise IndexWriteError(
-                            f"Qdrant document {document!r} chunk mismatch: "
-                            f"missing {sorted(set(expected_chunks) - set(stored))[:5]}, "
-                            f"unexpected {sorted(set(stored) - set(expected_chunks))[:5]}"
-                        )
+                    stored = self._reconcile_document(tenant, document, expected_chunks)
                 else:
                     expected_count = document_counts[(tenant, document)]
                     actual = self.count(tenant_id=tenant, document_id=document)
@@ -320,6 +369,7 @@ class QdrantChunkStore:
                 wait=True,
             )
             self._require_completed(result)
+            self._doc_point_ids.pop((tenant_id, document_id), None)
             if self.count(tenant_id, document_id) != 0:
                 raise IndexWriteError(f"Qdrant did not delete all chunks of {document_id!r}")
             return before
@@ -364,6 +414,11 @@ class QdrantChunkStore:
                 self.collection_name, points_selector=self._filter(tenant_id), wait=True
             )
             self._require_completed(result)
+            if tenant_id is None:
+                self._doc_point_ids.clear()
+            else:
+                for cache_key in [k for k in self._doc_point_ids if k[0] == tenant_id]:
+                    del self._doc_point_ids[cache_key]
             if self.count(tenant_id) != 0:
                 raise IndexWriteError("Qdrant clear left chunks behind")
         except IndexWriteError:

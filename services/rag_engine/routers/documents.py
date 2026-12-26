@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 
 from packages.core.errors import IndexReadError, IndexWriteError, IngestionError
 from packages.core.models import DocumentFormat, IngestDocumentRequest
-from services.ingestion.manifest import check_consistency
+from services.ingestion.manifest import check_consistency, read_manifest
 from services.rag_engine.deps import require_admin, require_user
 from services.rag_engine.routers._state import (
     ingestion_pipeline_ref,
@@ -38,6 +38,48 @@ def _refresh_tenant_lexical_index(tenant_id: str) -> None:
     retriever.update_chunks(
         vector_store.get_all_chunks(tenant_id), tenant_id=tenant_id
     )
+
+
+def _after_documents_changed(
+    request: Request,
+    tenant_id: str,
+    *,
+    refresh_now: bool = False,
+    mark_dirty: bool = True,
+) -> None:
+    """Amortized post-mutation bookkeeping (#264).
+
+    Ingest endpoints mark the tenant dirty (O(1)); the lexical rebuild runs
+    once on the next retrieve. The disk chunk count comes from the manifest
+    the pipeline publishes on every mutation (O(1) read, replacement-safe)
+    instead of rescanning every chunk file per request.
+    """
+    if refresh_now:
+        _refresh_tenant_lexical_index(tenant_id)
+    elif mark_dirty:
+        mark = getattr(retriever, "mark_tenant_dirty", None)
+        if callable(mark):
+            mark(tenant_id)
+        else:  # foreign retriever without dirty tracking: legacy eager refresh
+            _refresh_tenant_lexical_index(tenant_id)
+    try:
+        settings = request.app.state.settings
+        storage = ingestion_pipeline.storage
+        manifest = read_manifest(storage.root_dir)
+        disk_count = (
+            manifest.chunk_count
+            if manifest is not None
+            else len(storage.load_all_chunks())
+        )
+        qdrant_points = vector_store.count()
+        request.app.state.index_consistency = check_consistency(
+            settings, qdrant_points, disk_count, storage_root=storage.root_dir
+        )
+        import services.rag_engine.routers.api as _api
+
+        _api._index_consistency = request.app.state.index_consistency
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Index consistency refresh failed: %s", error)
 
 
 @router.post("/v1/documents")
@@ -96,19 +138,7 @@ async def upload_documents_endpoint(
                     "error": "Internal error while processing upload.",
                 }
             )
-    _refresh_tenant_lexical_index(tenant_id)
-    try:
-        settings = request.app.state.settings
-        disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
-        qdrant_points = vector_store.count()
-        request.app.state.index_consistency = check_consistency(
-            settings, qdrant_points, disk_chunks
-        )
-        import services.rag_engine.routers.api as _api
-
-        _api._index_consistency = request.app.state.index_consistency
-    except Exception as error:  # noqa: BLE001
-        logger.warning("Index consistency refresh failed: %s", error)
+    _after_documents_changed(request, tenant_id)
     return {"results": results}
 
 
@@ -137,19 +167,7 @@ async def ingest_document_endpoint(
             # A typed index failure must reach the caller with its own code.
             raise cause from None
         raise HTTPException(status_code=400, detail=str(error)) from error
-    _refresh_tenant_lexical_index(tenant_id)
-    try:
-        settings = request.app.state.settings
-        disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
-        qdrant_points = vector_store.count()
-        request.app.state.index_consistency = check_consistency(
-            settings, qdrant_points, disk_chunks
-        )
-        import services.rag_engine.routers.api as _api
-
-        _api._index_consistency = request.app.state.index_consistency
-    except Exception as error:  # noqa: BLE001
-        logger.warning("Index consistency refresh failed: %s", error)
+    _after_documents_changed(request, tenant_id)
     return {
         **result.to_dict(),
         "title": payload.title or "Uploaded Document",
@@ -161,19 +179,7 @@ async def ingest_document_endpoint(
 async def clear_all_documents_endpoint(request: Request, tenant_id: str = Depends(require_admin)):
     """Clears all documents and chunks from dedicated storage and active memory."""
     count = await asyncio.to_thread(ingestion_pipeline.clear_all, tenant_id=tenant_id)
-    _refresh_tenant_lexical_index(tenant_id)
-    try:
-        settings = request.app.state.settings
-        disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
-        qdrant_points = vector_store.count()
-        request.app.state.index_consistency = check_consistency(
-            settings, qdrant_points, disk_chunks
-        )
-        import services.rag_engine.routers.api as _api
-
-        _api._index_consistency = request.app.state.index_consistency
-    except Exception as error:  # noqa: BLE001
-        logger.warning("Index consistency refresh failed: %s", error)
+    _after_documents_changed(request, tenant_id, refresh_now=True)
     return {
         "status": "cleared",
         "deleted_count": count,
@@ -199,19 +205,7 @@ async def seed_sample_documents_endpoint(request: Request, tenant_id: str = Depe
             )
             if getattr(result, "status", "") != "duplicate":
                 count += 1
-    _refresh_tenant_lexical_index(tenant_id)
-    try:
-        settings = request.app.state.settings
-        disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
-        qdrant_points = vector_store.count()
-        request.app.state.index_consistency = check_consistency(
-            settings, qdrant_points, disk_chunks
-        )
-        import services.rag_engine.routers.api as _api
-
-        _api._index_consistency = request.app.state.index_consistency
-    except Exception as error:  # noqa: BLE001
-        logger.warning("Index consistency refresh failed: %s", error)
+    _after_documents_changed(request, tenant_id)
     return {"status": "seeded", "documents_seeded": count}
 
 
@@ -301,16 +295,5 @@ async def delete_document_endpoint(
             status_code=404, detail=f"Document '{doc_id}' not found in knowledge base."
         )
     retriever.remove_document(tenant_id, doc_id)
-    try:
-        settings = request.app.state.settings
-        disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
-        qdrant_points = vector_store.count()
-        request.app.state.index_consistency = check_consistency(
-            settings, qdrant_points, disk_chunks
-        )
-        import services.rag_engine.routers.api as _api
-
-        _api._index_consistency = request.app.state.index_consistency
-    except Exception as error:  # noqa: BLE001
-        logger.warning("Index consistency refresh failed: %s", error)
+    _after_documents_changed(request, tenant_id, mark_dirty=False)
     return {"status": "deleted", "document_id": doc_id, "message": "Document successfully deleted"}

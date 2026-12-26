@@ -151,7 +151,12 @@ def test_delete_document_evicts_chunks_from_vector_and_lexical_indexes(upload_cl
         },
     ).json()
     doc_id = created["document_id"]
-    assert any(chunk.document_id == doc_id for chunk in app_module.retriever.bm25_index.chunks)
+    # Ingest marks the tenant dirty; the lexical rebuild lands on next retrieve (#264).
+    probe = client.post(
+        "/v1/retrieve", headers=HEADERS, json={"query": "zzzquux eviction probe", "top_k": 5}
+    )
+    assert probe.status_code == 200, probe.text
+    assert any(c["document_id"] == doc_id for c in probe.json()["chunks"])
 
     deleted = client.delete(f"/v1/documents/{doc_id}", headers=HEADERS)
     assert deleted.status_code == 200
