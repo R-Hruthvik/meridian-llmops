@@ -40,7 +40,7 @@ import {
 import { createPortal } from 'react-dom';
 
 import { StatusBadge } from '../../components/shell/StatusBadge';
-import { apiFetch, hasConfiguredRealProvider } from '../../core/api';
+import { apiFetch, parseLlmSummary, type LlmSummary } from '../../core/api';
 import SpotlightCard from '../../components/ui/SpotlightCard';
 import { useAuth } from '../../core/auth';
 import {
@@ -517,6 +517,7 @@ interface ComposerProps {
   controls: AskControls;
   onControlsChange: (next: AskControls) => void;
   compact?: boolean;
+  llmSummary?: LlmSummary | null;
 }
 
 function Composer({
@@ -528,6 +529,7 @@ function Composer({
   controls,
   onControlsChange,
   compact = false,
+  llmSummary = null,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const canSubmit = value.trim().length > 0 && !streaming;
@@ -574,6 +576,22 @@ function Composer({
       <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <QueryControls value={controls} onChange={onControlsChange} disabled={streaming} />
+          {llmSummary?.configured ? (
+            <span
+              title={
+                llmSummary.model
+                  ? `Serving model: ${llmSummary.provider ?? ''} · ${llmSummary.model}${llmSummary.pinnedByEnv ? ' (pinned by environment)' : ''}`
+                  : 'A real LLM provider is connected'
+              }
+              className="hidden h-7 max-w-[220px] items-center rounded-pill border border-hairline px-2 text-[10.5px] font-medium text-ink-muted sm:inline-flex"
+            >
+              <span className="truncate">
+                {llmSummary.model
+                  ? `${llmSummary.provider ?? ''} · ${llmSummary.model}`
+                  : 'LLM connected'}
+              </span>
+            </span>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -1057,17 +1075,22 @@ export function AskView({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const [llmReadiness, setLlmReadiness] = useState<'loading' | 'configured' | 'unconfigured'>(
     'loading',
   );
+  const [llmSummary, setLlmSummary] = useState<LlmSummary | null>(null);
 
-  /* Probe the gateway once: without a real provider, Ask must say so instead of
-     failing silently on the first submit. A failed probe stays "loading" (unknown)
-     so a transient settings outage never claims the gateway is unconfigured. */
+  /* Probe the gateway once via the user-safe summary endpoint (the full
+     settings view is admin-only and 403s for regular users): without a real
+     provider, Ask must say so instead of failing silently on first submit.
+     A failed probe stays "loading" (unknown) so a transient outage never
+     claims the gateway is unconfigured. */
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    apiFetch<unknown>('/v1/settings/llm', { signal: controller.signal })
+    apiFetch<unknown>('/v1/settings/llm/summary', { signal: controller.signal })
       .then((raw) => {
         if (cancelled) return;
-        setLlmReadiness(hasConfiguredRealProvider(raw) ? 'configured' : 'unconfigured');
+        const summary = parseLlmSummary(raw);
+        setLlmSummary(summary);
+        setLlmReadiness(summary?.configured ? 'configured' : 'unconfigured');
       })
       .catch(() => {
         /* unknown — keep the loading state */
@@ -1216,6 +1239,7 @@ export function AskView({ onOpenSettings }: { onOpenSettings?: () => void }) {
       controls={controls}
       onControlsChange={setControls}
       compact={hasThread}
+      llmSummary={llmSummary}
     />
   );
 

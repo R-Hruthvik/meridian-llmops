@@ -10,6 +10,7 @@ import {
   ApiError,
   apiFetch,
   buildUrl,
+  parseLlmSummary,
   parseSseFrame,
   setApiBaseUrl,
   streamQuery,
@@ -316,5 +317,38 @@ describe('aborting a stream', () => {
     await expect(pending).resolves.toBeUndefined();
     expect(onError).not.toHaveBeenCalled();
     expect(onEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe('parseLlmSummary', () => {
+  it('parses the user-safe summary shape', () => {
+    expect(
+      parseLlmSummary({
+        configured: true,
+        provider: 'custom',
+        model: 'kc/kilo-auto/free',
+        pinned_by_env: true,
+      }),
+    ).toEqual({
+      configured: true,
+      provider: 'custom',
+      model: 'kc/kilo-auto/free',
+      pinnedByEnv: true,
+    });
+  });
+
+  it('accepts the legacy admin settings shape', () => {
+    expect(
+      parseLlmSummary({
+        active_provider: 'openai',
+        default_model: 'gpt-4.1-mini',
+        providers_configured: { openai: true },
+      }),
+    ).toMatchObject({ configured: true, provider: 'openai', model: 'gpt-4.1-mini' });
+  });
+
+  it('returns null for non-records', () => {
+    expect(parseLlmSummary(null)).toBeNull();
+    expect(parseLlmSummary('nope')).toBeNull();
   });
 });

@@ -138,3 +138,48 @@ def test_unprobed_litellm_status_is_not_checked(client, monkeypatch, runtime_sta
     assert body["litellm_proxy_reachable"] is None
     assert body["litellm_proxy_status"] == "not_checked"
     assert body["active_provider_reachable"] is None
+
+
+def test_llm_summary_visible_to_non_admin_without_secrets(client, runtime_state):
+    runtime_state.update(
+        {
+            "active_provider": "custom",
+            "custom_base_url": "https://user:secretpass@custom.example/v1",
+            "custom_api_key": "test-custom-key",
+            "default_model": "custom-model",
+        }
+    )
+    user_hdr = {"X-API-Key": "meridian-test-secret-key-2026"}
+
+    res = client.get("/v1/settings/llm/summary", headers=user_hdr)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["configured"] is True
+    assert body["provider"] == "custom"
+    assert body["model"] == "custom-model"
+    assert "base_url" not in body
+    assert "custom_base_url" not in body
+    assert "api_key" not in body
+    # Full settings stay admin-only for non-admin keys.
+    assert client.get("/v1/settings/llm", headers=user_hdr).status_code == 403
+
+
+def test_llm_summary_respects_expose_model_info_off(client, runtime_state, monkeypatch):
+    from packages.core.settings import get_settings
+
+    runtime_state.update(
+        {
+            "active_provider": "custom",
+            "custom_base_url": "https://custom.example/v1",
+            "custom_api_key": "test-custom-key",
+            "default_model": "custom-model",
+        }
+    )
+    monkeypatch.setenv("EXPOSE_MODEL_INFO", "false")
+    get_settings.cache_clear()
+    try:
+        res = client.get("/v1/settings/llm/summary", headers=HDR)
+        assert res.status_code == 200
+        assert res.json() == {"configured": True}
+    finally:
+        get_settings.cache_clear()
