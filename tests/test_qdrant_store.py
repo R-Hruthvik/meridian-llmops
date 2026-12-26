@@ -212,6 +212,14 @@ def test_reingest_purges_stale_chunks_of_the_document(store):
     assert store.count() == 1
 
 
+def test_cold_cache_reingest_purges_stale_tenant_points(store):
+    store.upsert_chunks([chunk(f"c{i}") for i in range(6)], [[1.0, 0.0, 0.0]] * 6)
+    reopened = QdrantChunkStore(store.client, "chunks", 3)
+    reopened.upsert_chunks([chunk(f"c{i}") for i in range(3)], [[1.0, 0.0, 0.0]] * 3)
+    assert reopened.count() == 3
+    assert {c.id for c in reopened.get_all_chunks()} == {"c0", "c1", "c2"}
+
+
 @pytest.mark.parametrize("field", ["chunk_id", "filename"])
 def test_upsert_verifies_stored_chunk_ids_and_payloads(store, monkeypatch, field):
     write = store.client.upsert

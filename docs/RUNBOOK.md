@@ -49,11 +49,11 @@ The detailed report includes live Qdrant counts, the in-process BM25 index, grap
    The report includes chunk token counts, page coverage, empty pages, sample chunk text, and parser warnings. The parser supports Markdown, text, PDF, DOCX, and HTML; scanned PDFs need OCR preprocessing.
 4. Confirm the configured `EMBEDDING_MODEL` matches the model recorded in `index_manifest.json` under the configured storage root. Model or vector-dimension changes require a rebuild.
 5. For identifier-heavy questions, compare dense and BM25 scores in debug retrieval output. Verify that the API key belongs to the intended tenant; a caller-supplied `X-Tenant-Id` cannot switch tenants.
-6. To run the checked-in retrieval smoke set in an isolated in-memory Qdrant collection (it reads files under `sample_docs`, not the live server collection):
+6. To run the checked-in retrieval smoke set in an isolated in-memory Qdrant collection (it reads files under `evals/fixtures`, not the live server collection):
 
    ```bash
    uv run python scripts/retrieval_check.py \
-     --questions evals/retrieval_smoke.json --docs sample_docs --top-k 5
+     --questions evals/retrieval_smoke.json --docs evals/fixtures --top-k 5
    ```
 
 ## The answer says it cannot answer
@@ -62,7 +62,7 @@ First call `/v1/retrieve` with the same question. If the right evidence is absen
 
 ## Empty answer or provider error
 
-Check the HTTP status and response detail, then inspect the API process logs for provider failures. In the workbench Settings, use **Test generation** to check the configured provider, base URL, key, and model. Environment configuration accepts the generic `PROVIDER`, `API_KEY`, `BASE_URL`, and `MODEL` names (also `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` aliases); keep credentials private. The optional Compose app service forwards both generic names and aliases into the app container. Remote provider URLs must use HTTPS and resolve to public addresses. Local/private endpoints, including the Compose app's `litellm` service, require `ALLOW_PRIVATE_PROVIDER_URLS=true`; link-local, shared CGNAT, and other reserved destinations remain blocked. Verify the selected model is available at the configured endpoint and that the provider accepts its API format. A retrieval-only `/v1/retrieve` success confirms the issue is downstream of retrieval.
+Check the HTTP status and response detail, then inspect the API process logs for provider failures. In the workbench Settings, use **Test generation** to check the configured provider, base URL, key, and model. Environment configuration accepts the generic `PROVIDER`, `API_KEY`, `BASE_URL`, and `MODEL` names (also `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` aliases); keep credentials private. Remote provider URLs must use HTTPS and resolve to public addresses. Local/private endpoints require `ALLOW_PRIVATE_PROVIDER_URLS=true`; link-local, shared CGNAT, and other reserved destinations remain blocked. Verify the selected model is available at the configured endpoint and that the provider accepts its API format. A retrieval-only `/v1/retrieve` success confirms the issue is downstream of retrieval.
 
 ## Upload succeeded but search finds nothing
 
@@ -245,6 +245,14 @@ tar -czf "meridian-state-$(date +%Y%m%d-%H%M%S).tar.gz" storage verified_rag.db
 ```
 
 Restore by stopping the API and extracting the archive in the project root.
+
+## Known limitations
+
+- Single-process contract: BM25 and document indexes plus purge caches live in process memory. Run one app process per storage/Qdrant target; do not run multiple workers against the same index.
+- Concurrent write and query can race on the dirty flush: an in-flight flush can overwrite a concurrent mutation, dropping the update. Tracked in #268.
+- `/v1/index/status` may lag dirty lexical state until the next retrieve flushes pending BM25 updates. Tracked in #268.
+- Scale numbers were measured at 1-chunk documents (1,000 chunks), not the 10-chunk/document mix assumed by the #20 budget.
+- `README.md` "Behaviour and limits" lists the rest (approximate token counts, lexical-only guardrails, in-process metrics/traces resetting on restart).
 
 ## Useful local commands
 

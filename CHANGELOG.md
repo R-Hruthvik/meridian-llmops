@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Notes
 
 - Tests use a test-only transport double (`tests/fakes/llm_transport.py`); it is not shipped application code.
+- Docker runtime still not verified (image build was network-blocked in the verification environment). No mobile/axe audit claims.
 
 ## [0.3.1] - 2026-12-25
 
