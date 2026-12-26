@@ -119,6 +119,33 @@ function firstString(...values: unknown[]): string | null {
 }
 
 /** True when the settings payload lists at least one real provider as configured. */
+export interface LlmSummary {
+  configured: boolean;
+  provider: string | null;
+  model: string | null;
+  pinnedByEnv: boolean;
+}
+
+/** Parse the user-safe LLM summary (also accepts the legacy admin shape). */
+export function parseLlmSummary(raw: unknown): LlmSummary | null {
+  if (!isRecord(raw)) return null;
+  const configured =
+    typeof raw.configured === 'boolean' ? raw.configured : hasConfiguredRealProvider(raw);
+  const provider =
+    typeof raw.provider === 'string'
+      ? raw.provider
+      : typeof raw.active_provider === 'string'
+        ? raw.active_provider
+        : null;
+  const model =
+    typeof raw.model === 'string'
+      ? raw.model
+      : typeof raw.default_model === 'string'
+        ? raw.default_model
+        : null;
+  return { configured, provider, model, pinnedByEnv: raw.pinned_by_env === true };
+}
+
 export function hasConfiguredRealProvider(settings: unknown): boolean {
   if (!isRecord(settings)) return false;
   const configured = settings.providers_configured;

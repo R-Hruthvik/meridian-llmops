@@ -22,7 +22,7 @@ from services.gateway.safe_http import (
     PinnedAsyncHTTPTransport as _PinnedAsyncHTTPTransport,
 )
 from services.rag_engine.agent.graph import build_rag_agent_graph
-from services.rag_engine.deps import require_admin
+from services.rag_engine.deps import require_admin, require_user
 from services.rag_engine.routers._state import (
     LEGACY_PROVIDER_REMOVED_MESSAGE,
     _active_services,
@@ -209,6 +209,25 @@ async def get_llm_settings(request: Request, tenant_id: str = Depends(require_ad
         "provider_status": reachability,
     }
     return safe_settings
+
+
+@router.get("/v1/settings/llm/summary")
+async def get_llm_summary(tenant_id: str = Depends(require_user)):
+    """Non-sensitive serving-model summary for any authenticated user.
+
+    Deliberately separate from the admin-only full settings view: carries
+    only configured/provider/model visibility (already exposed per-answer
+    as serving_provider/serving_model), never URLs, keys, or provider lists.
+    ``EXPOSE_MODEL_INFO=false`` downgrades to ``{"configured": ...}`` only.
+    """
+    resolved = _resolve_active_llm_config_with_secrets()
+    provider = str(resolved.get("provider") or "").lower()
+    summary: dict[str, Any] = {"configured": provider != ""}
+    if _settings.expose_model_info:
+        summary["provider"] = provider or None
+        summary["model"] = resolved.get("model") if provider else None
+        summary["pinned_by_env"] = bool(_settings.provider or _settings.model)
+    return summary
 
 
 @router.get("/v1/settings/providers")
