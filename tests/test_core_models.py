@@ -61,6 +61,22 @@ def test_query_request_and_response():
     assert req.top_k == 5
     assert req.max_cycles == 3
 
+
+def test_whitespace_only_query_rejected():
+    import pytest
+    from pydantic import ValidationError
+
+    from services.rag_engine.routers.query import RetrieveRequest
+
+    with pytest.raises(ValidationError):
+        QueryRequest(query="   ")
+    with pytest.raises(ValidationError):
+        RetrieveRequest(query=" \t\n")
+    assert QueryRequest(query="  hi  ").query == "hi"
+
+
+def test_query_response_verified():
+    req = QueryRequest(query="What is the gateway architecture?", top_k=5, max_cycles=3)
     resp = QueryResponse(
         query=req.query,
         answer="The gateway uses LiteLLM proxy containers.",

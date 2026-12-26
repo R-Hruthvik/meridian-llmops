@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from packages.core.errors import ProviderNotConfiguredError
@@ -131,6 +131,11 @@ class RetrieveRequest(BaseModel):
     """
 
     query: str = Field(..., min_length=1, description="Search query")
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def _strip_query(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
     top_k: int = Field(
         default_factory=default_retrieval_top_k,
         ge=1,
