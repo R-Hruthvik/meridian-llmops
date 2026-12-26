@@ -212,6 +212,11 @@ class QueryRequest(BaseModel):
     query: str = Field(
         ..., min_length=1, max_length=10_000, description="User search or prompt query"
     )
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def _strip_query(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
     tenant_id: str = Field("default", description="Tenant or client identifier")
     top_k: int = Field(
         default_factory=default_retrieval_top_k,

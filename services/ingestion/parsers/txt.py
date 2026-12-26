@@ -26,7 +26,19 @@ def _is_heading(line: str, prev_blank: bool, next_blank: bool) -> bool:
     return False
 
 
+def _looks_binary(data: bytes) -> bool:
+    sample = data[:8192]
+    if not sample or b"\x00" in sample:
+        return bool(sample)
+    control = sum(1 for b in sample if (b < 32 and b not in (9, 10, 13)) or b == 127)
+    return control / len(sample) > 0.05
+
+
 def decode_text(data: bytes) -> tuple[str, str | None]:
+    if _looks_binary(data):
+        from packages.core.errors import ParseError
+
+        raise ParseError("File content looks binary, not text")
     for encoding in ("utf-8-sig", "utf-8"):
         try:
             return data.decode(encoding), None

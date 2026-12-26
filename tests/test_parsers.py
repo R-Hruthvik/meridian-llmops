@@ -13,6 +13,17 @@ def test_text_falls_back_to_latin1_with_warning():
     assert warning and "latin-1" in warning
 
 
+def test_binary_content_rejected_as_text():
+    import pytest
+
+    from packages.core.errors import ParseError
+
+    with pytest.raises(ParseError):
+        decode_text(b"\x7fELF\x00\x01\x02binary\x00payload" * 4)
+    with pytest.raises(ParseError):
+        parse_file("evil.txt", bytes(range(256)) * 4)
+
+
 def test_txt_splits_paragraphs_on_whitespace_only_blank_lines():
     parsed = parse_txt("first paragraph\n   \nsecond paragraph")
     assert [block.text for block in parsed.blocks] == ["first paragraph", "second paragraph"]
