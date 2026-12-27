@@ -333,6 +333,22 @@ export function UploadZone({ onIngested, onError, className }: UploadZoneProps) 
   const completedCount = queue.filter((item) => item.status === 'done').length;
   const failedCount = queue.filter((item) => item.status === 'error').length;
 
+  const tabOrder: IngestMode[] = ['file', 'text'];
+  const tabRefs = useRef<Partial<Record<IngestMode, HTMLButtonElement | null>>>({});
+  const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = tabOrder.indexOf(mode);
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabOrder.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabOrder.length) % tabOrder.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = tabOrder.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const next = tabOrder[nextIndex];
+    setMode(next);
+    tabRefs.current[next]?.focus();
+  };
+
   return (
     <section
       className={cx(
@@ -349,6 +365,7 @@ export function UploadZone({ onIngested, onError, className }: UploadZoneProps) 
         <div
           role="tablist"
           aria-label="Ingestion mode"
+          onKeyDown={onTabKeyDown}
           className="flex gap-0.5 rounded-pill bg-subtle p-0.5"
         >
           {(
@@ -362,9 +379,15 @@ export function UploadZone({ onIngested, onError, className }: UploadZoneProps) 
             return (
               <button
                 key={entry.id}
+                ref={(node) => {
+                  tabRefs.current[entry.id] = node;
+                }}
                 type="button"
                 role="tab"
+                id={`upload-tab-${entry.id}`}
                 aria-selected={isActive}
+                aria-controls={`upload-panel-${entry.id}`}
+                tabIndex={isActive ? 0 : -1}
                 onClick={() => setMode(entry.id)}
                 className={cx(
                   'relative flex h-6 items-center gap-1 rounded-pill px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
@@ -390,6 +413,9 @@ export function UploadZone({ onIngested, onError, className }: UploadZoneProps) 
         {mode === 'file' ? (
           <motion.div
             key="file"
+            role="tabpanel"
+            id="upload-panel-file"
+            aria-labelledby="upload-tab-file"
             variants={FADE_UP}
             initial="initial"
             animate="animate"
@@ -471,6 +497,9 @@ export function UploadZone({ onIngested, onError, className }: UploadZoneProps) 
         ) : (
           <motion.div
             key="text"
+            role="tabpanel"
+            id="upload-panel-text"
+            aria-labelledby="upload-tab-text"
             variants={FADE_UP}
             initial="initial"
             animate="animate"

@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { StatusBadge } from '../../components/shell/StatusBadge';
+import { useBodyScrollLock, useCloseOnNavigate, useModalA11y } from '../../components/ui/SideDrawer';
 import { ApiError, apiFetch } from '../../core/api';
 import { DRAWER_SLIDE, SPRING_GENTLE, STAGGER_CONTAINER, STAGGER_ITEM } from '../../core/motion';
 import type { ChunkItem } from '../../core/types';
@@ -259,6 +260,7 @@ export function ChunkDrawer({
   const [reloadToken, setReloadToken] = useState(0);
 
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
   const copyTimer = useRef<number | null>(null);
 
   /** Portals cannot be server rendered, so mount ours only after hydration. */
@@ -274,6 +276,10 @@ export function ChunkDrawer({
   useEffect(() => {
     if (open) setEverOpened(true);
   }, [open]);
+
+  useBodyScrollLock(open);
+  useModalA11y({ open, onClose, containerRef: dialogRef, initialFocusRef: closeRef });
+  useCloseOnNavigate(open, onClose);
 
   useEffect(() => {
     setOffset(0);
@@ -318,28 +324,7 @@ export function ChunkDrawer({
     return () => controller.abort();
   }, [open, documentId, pageSize, offset, reloadToken]);
 
-  /* Escape to close, lock the page behind the drawer, focus the close button. */
-  useEffect(() => {
-    if (!open) return undefined;
 
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', onKeyDown);
-    const focusTimer = window.setTimeout(() => closeRef.current?.focus(), 60);
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', onKeyDown);
-      window.clearTimeout(focusTimer);
-    };
-  }, [open, onClose]);
 
   useEffect(
     () => () => {
@@ -394,6 +379,8 @@ export function ChunkDrawer({
           />
 
           <motion.aside
+            ref={dialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Chunk inspector"

@@ -20,8 +20,8 @@
     --bg-inset: #efeff1;
 
     /* Lines */
-    --border-hairline: #e4e4e7;
-    --border-strong: #d4d4d8;
+    --border-hairline: #8b8b94;
+    --border-strong: #71717a;
 
     /* Ink */
     --text-primary: #09090b;
@@ -54,7 +54,7 @@
     --bg-canvas-rgb: 250 250 250;
     --bg-elevated-rgb: 255 255 255;
     --bg-subtle-rgb: 244 244 245;
-    --border-hairline-rgb: 228 228 231;
+    --border-hairline-rgb: 139 139 148;
     --text-primary-rgb: 9 9 11;
     --text-muted-rgb: 82 82 91;
     --accent-rgb: 79 70 229;
@@ -111,17 +111,17 @@
     --bg-subtle: #232632;
     --bg-inset: #0f1118;
 
-    --border-hairline: #3a3f4c;
-    --border-strong: #5a6072;
+    --border-hairline: #767c8a;
+    --border-strong: #9498a6;
 
     --text-primary: #fafafa;
     --text-muted: #a1a1aa;
     --text-faint: #a1a1aa;
     --text-inverted: #11131a;
 
-    --accent: #6366f1;
-    --accent-hover: #818cf8;
-    --accent-soft: rgb(99 102 241 / 0.16);
+    --accent: #818cf8;
+    --accent-hover: #a5b4fc;
+    --accent-soft: rgb(129 140 248 / 0.16);
     --accent-contrast: #ffffff;
 
     --ok: #10b981;
@@ -141,10 +141,10 @@
     --bg-canvas-rgb: 17 19 26;
     --bg-elevated-rgb: 27 30 40;
     --bg-subtle-rgb: 35 38 50;
-    --border-hairline-rgb: 58 63 76;
+    --border-hairline-rgb: 118 124 138;
     --text-primary-rgb: 250 250 250;
     --text-muted-rgb: 161 161 170;
-    --accent-rgb: 99 102 241;
+    --accent-rgb: 129 140 248;
     --ok-rgb: 16 185 129;
     --warn-rgb: 245 158 11;
     --fail-rgb: 244 63 94;

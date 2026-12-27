@@ -147,11 +147,19 @@ describe('StatusBadge', () => {
     }
   });
 
-  it('renders a live region with its label', () => {
+  it('renders a live region with its label when opted in', () => {
     const markup = renderToStaticMarkup(
-      <StatusBadge tone="ok" label="Healthy" pulse />,
+      <StatusBadge tone="ok" label="Healthy" pulse live />,
     );
     expect(markup).toContain('role="status"');
+    expect(markup).toContain('Healthy');
+  });
+
+  it('renders a plain span by default', () => {
+    const markup = renderToStaticMarkup(
+      <StatusBadge tone="ok" label="Healthy" />,
+    );
+    expect(markup).not.toContain('role="status"');
     expect(markup).toContain('Healthy');
   });
 

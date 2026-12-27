@@ -380,7 +380,7 @@ export function FloatingDock({ activeView, onNavigate }: FloatingDockProps) {
               aria-label={item.label}
               title={item.hint}
               className={cx(
-                'group relative flex h-11 items-center rounded-pill px-3.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:px-4',
+                'group relative flex h-11 items-center rounded-pill px-3.5 text-[13px] font-medium transition-colors focus:not(:focus-visible):outline-none focus-visible:ring-2 focus-visible:ring-accent sm:px-4',
                 isActive ? 'text-accent' : 'text-ink-muted hover:text-ink',
               )}
             >
@@ -821,7 +821,7 @@ export function CommandPalette({
                   </div>
                 ) : (
                   grouped.map((entry) => (
-                    <div key={entry.group} className="mb-1 last:mb-0">
+                    <div key={entry.group} role="group" aria-label={entry.group} className="mb-1 last:mb-0">
                       <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.13em] text-ink-faint">
                         {entry.group}
                       </div>

@@ -358,8 +358,20 @@ function ConfirmDialog({
     setClientReady(true);
   }, []);
 
+  const triggerRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     if (open) setEverOpened(true);
+  }, [open]);
+
+  useEffect(() => {
+    if (open) {
+      triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      return;
+    }
+    const trigger = triggerRef.current;
+    triggerRef.current = null;
+    if (trigger && document.contains(trigger)) trigger.focus();
   }, [open]);
 
   useEffect(() => {
@@ -494,7 +506,7 @@ function ConfirmDialog({
                 type="button"
                 onClick={onConfirm}
                 disabled={busy || !unlocked}
-                className="inline-flex h-7 items-center gap-1 rounded-pill bg-fail px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-fail/90 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fail/40"
+                className="inline-flex h-7 items-center gap-1 rounded-pill bg-fail-ink px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-fail-ink/90 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fail/40 dark:bg-fail dark:text-[#11131a] dark:hover:bg-fail/90"
               >
                 {busy ? (
                   <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2.6} />
@@ -604,22 +616,26 @@ export function VaultView() {
   );
 
   /* ---- load ------------------------------------------------------------- */
-  const load = useCallback(async (options?: { quiet?: boolean }) => {
+  const load = useCallback(async (options?: { quiet?: boolean; signal?: AbortSignal }) => {
     if (!options?.quiet) setStatus('loading');
     setError(null);
     try {
-      const raw = await apiFetch<unknown>('/v1/documents');
+      const raw = await apiFetch<unknown>('/v1/documents', { signal: options?.signal });
+      if (options?.signal?.aborted) return;
       setDocuments(normalizeDocuments(raw));
       setStatus('ready');
     } catch (cause) {
+      if (options?.signal?.aborted) return;
       setError(errorMessage(cause, 'Could not load documents'));
       setStatus('error');
     }
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load, tenantId]);
+    const controller = new AbortController();
+    void load({ signal: controller.signal });
+    return () => controller.abort();
+  }, [load]);
 
 
   /* ---- derived ---------------------------------------------------------- */
@@ -757,7 +773,7 @@ export function VaultView() {
             <button
               type="button"
               onClick={() => setConfirm({ kind: 'clear' })}
-              className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-fail/30 bg-fail-soft px-2.5 text-[11px] font-semibold text-fail-ink shadow-hairline backdrop-blur-xl transition-colors hover:border-fail/60 hover:bg-fail hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fail/40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-fail/30 bg-fail-soft px-2.5 text-[11px] font-semibold text-fail-ink shadow-hairline backdrop-blur-xl transition-colors hover:border-fail/60 hover:bg-fail-ink hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fail/40 dark:hover:bg-fail dark:hover:text-[#11131a]"
             >
               <Trash2 className="h-3 w-3" strokeWidth={2.4} />
               Clear all
@@ -815,7 +831,7 @@ export function VaultView() {
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search title, source or format…"
               aria-label="Search documents"
-              className="h-8 w-full rounded-pill border border-hairline bg-elevated/70 pl-8 pr-7 text-[12px] text-ink outline-none backdrop-blur-xl transition-colors placeholder:text-ink-faint focus:border-accent/40"
+              className="h-8 w-full rounded-pill border border-hairline bg-elevated/70 pl-8 pr-7 text-[12px] text-ink backdrop-blur-xl transition-colors placeholder:text-ink-faint focus:border-accent/40 focus:not(:focus-visible):outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
             {query ? (
               <button
@@ -920,7 +936,7 @@ export function VaultView() {
         </div>
       ) : ( /* container-query candidate deferred: grids live in fixed main region (max-w-shell), so viewport ≈ container; needs @tailwindcss/container-queries plugin to do properly. */
         <motion.div
-          key={`${query}|${formatFilter}`}
+          key={formatFilter}
           variants={STAGGER_CONTAINER}
           initial="initial"
           animate="animate"

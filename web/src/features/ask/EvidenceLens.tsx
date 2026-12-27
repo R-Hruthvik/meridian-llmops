@@ -24,7 +24,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { StatusBadge, type StatusTone } from '../../components/shell/StatusBadge';
@@ -1209,6 +1209,21 @@ export function EvidenceLens({
   useCloseOnNavigate(open, onClose);
 
   const activeTab = TABS.find((entry) => entry.id === tab) ?? TABS[0];
+  const tabRefs = useRef<Partial<Record<EvidenceTab, HTMLButtonElement | null>>>({});
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const order = TABS.map((entry) => entry.id);
+    const index = order.indexOf(tab);
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % order.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + order.length) % order.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = order.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const next = order[nextIndex];
+    onTabChange(next);
+    tabRefs.current[next]?.focus();
+  };
 
   if (!clientReady || !everOpened) return null;
 
@@ -1273,6 +1288,7 @@ export function EvidenceLens({
               <div
                 role="tablist"
                 aria-label="Sources and inspection sections"
+                onKeyDown={onTabKeyDown}
                 className="flex gap-0.5 rounded-pill bg-subtle p-1"
               >
                 {TABS.map((entry) => {
@@ -1281,9 +1297,15 @@ export function EvidenceLens({
                   return (
                     <button
                       key={entry.id}
+                      ref={(node) => {
+                        tabRefs.current[entry.id] = node;
+                      }}
                       type="button"
                       role="tab"
+                      id={`evidence-tab-${entry.id}`}
                       aria-selected={isActive}
+                      aria-controls={`evidence-panel-${entry.id}`}
+                      tabIndex={isActive ? 0 : -1}
                       onClick={() => onTabChange(entry.id)}
                       className={cx(
                         'relative flex h-7 flex-1 items-center justify-center gap-1.5 rounded-pill px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
@@ -1307,7 +1329,12 @@ export function EvidenceLens({
             </div>
 
             {/* body */}
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-10 pt-3">
+            <div
+              role="tabpanel"
+              id={`evidence-panel-${tab}`}
+              aria-labelledby={`evidence-tab-${tab}`}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-10 pt-3"
+            >
               {tab === 'cited' ? (
                 <CitedEvidenceTab
                   sources={sources}

@@ -258,15 +258,23 @@ function buildHeaders(init: HeadersInit | undefined, body: BodyInit | null | und
  * application/json` unless the body is `FormData`. Throws {@link ApiError} with
  * `status` + `detail` on any non-2xx response.
  */
+const DEFAULT_TIMEOUT_MS = 30_000;
+
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const timeout = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let response: Response;
   try {
     response = await fetch(buildUrl(path), {
       ...options,
+      signal,
       headers: buildHeaders(options.headers, options.body),
     });
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
+    if (cause instanceof DOMException && cause.name === 'TimeoutError') {
+      throw new ApiError('Request timed out', 0, null);
+    }
     throw new ApiError(
       cause instanceof Error ? `Network request failed: ${cause.message}` : 'Network request failed',
       0,

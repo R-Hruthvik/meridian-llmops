@@ -797,7 +797,7 @@ export function verificationPillLabel(verification: VerificationSummary | null):
   return `${label} · format/numeric`;
 }
 
-function AssistantTurn({
+const AssistantTurn = memo(function AssistantTurn({
   message,
   onCitation,
   onOpenLens,
@@ -940,13 +940,17 @@ function AssistantTurn({
           </div>
         ) : null}
 
-        <div role="status" aria-live="polite" className="mx-auto max-w-[72ch]">
+        <div className="mx-auto max-w-[72ch]">
           {message.content.length > 0 ? (
-            <MarkdownAnswer
-              content={message.content}
-              sources={sources}
-              onCitation={(citation) => onCitation(message.id, citation)}
-            />
+            streaming ? (
+              <p className="whitespace-pre-wrap text-[15px] leading-[1.8] text-ink">{message.content}</p>
+            ) : (
+              <MarkdownAnswer
+                content={message.content}
+                sources={sources}
+                onCitation={(citation) => onCitation(message.id, citation)}
+              />
+            )
           ) : streaming ? (
             <SkeletonAnswer />
           ) : (
@@ -954,6 +958,9 @@ function AssistantTurn({
               {message.error ? 'No answer was produced.' : 'The model returned an empty answer.'}
             </p>
           )}
+          <span className="sr-only" role="status" aria-live="polite">
+            {!streaming && message.status === 'complete' && !refusalKind ? 'Answer ready.' : message.status === 'error' ? 'Answer failed.' : ''}
+          </span>
         </div>
 
         {message.notConfigured ? (
@@ -1000,7 +1007,7 @@ function AssistantTurn({
       </div>
     </motion.div>
   );
-}
+});
 
 function LensButton({
   icon: Icon,
@@ -1077,49 +1084,81 @@ export function AskView({ onOpenSettings }: { onOpenSettings?: () => void }) {
   );
   const [llmSummary, setLlmSummary] = useState<LlmSummary | null>(null);
 
-  /* Probe the gateway once via the user-safe summary endpoint (the full
+  /* Probe the gateway via the user-safe summary endpoint (the full
      settings view is admin-only and 403s for regular users): without a real
      provider, Ask must say so instead of failing silently on first submit.
      A failed probe stays "loading" (unknown) so a transient outage never
      claims the gateway is unconfigured. */
   useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-    apiFetch<unknown>('/v1/settings/llm/summary', { signal: controller.signal })
-      .then((raw) => {
-        if (cancelled) return;
-        const summary = parseLlmSummary(raw);
-        setLlmSummary(summary);
-        setLlmReadiness(summary?.configured ? 'configured' : 'unconfigured');
-      })
-      .catch(() => {
-        /* unknown — keep the loading state */
-      });
-    return () => {
-      cancelled = true;
+    let disposed = false;
+    let controller = new AbortController();
+    const load = () => {
       controller.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      apiFetch<unknown>('/v1/settings/llm/summary', { signal })
+        .then((raw) => {
+          if (disposed || signal.aborted) return;
+          const summary = parseLlmSummary(raw);
+          setLlmSummary(summary);
+          setLlmReadiness(summary?.configured ? 'configured' : 'unconfigured');
+        })
+        .catch(() => {
+          /* unknown — keep the loading state */
+        });
+    };
+    load();
+    const onSettingsSaved = () => load();
+    const onNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<{ view?: string }>).detail;
+      if (detail?.view === 'ask') load();
+    };
+    window.addEventListener('meridian:settings-saved', onSettingsSaved);
+    window.addEventListener('meridian:navigate', onNavigate);
+    return () => {
+      disposed = true;
+      controller.abort();
+      window.removeEventListener('meridian:settings-saved', onSettingsSaved);
+      window.removeEventListener('meridian:navigate', onNavigate);
     };
   }, [tenantId]);
 
-  const openSettings = onOpenSettings ?? (() => {});
+  const openSettings = useCallback(() => {
+    (onOpenSettings ?? (() => {}))();
+  }, [onOpenSettings]);
 
   /* Welcome cards follow the loaded corpus when Vault titles are available;
      any failure leaves the generic prompts in place. */
   useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-    apiFetch<unknown>('/v1/documents', { signal: controller.signal })
-      .then((raw) => {
-        if (cancelled) return;
-        const titles = documentTitlesFromPayload(raw);
-        if (titles.length > 0) setSamplePrompts(samplePromptsForTitles(titles));
-      })
-      .catch(() => {
-        /* generic prompts stay */
-      });
-    return () => {
-      cancelled = true;
+    let disposed = false;
+    let controller = new AbortController();
+    const load = () => {
       controller.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      apiFetch<unknown>('/v1/documents', { signal })
+        .then((raw) => {
+          if (disposed || signal.aborted) return;
+          const titles = documentTitlesFromPayload(raw);
+          if (titles.length > 0) setSamplePrompts(samplePromptsForTitles(titles));
+        })
+        .catch(() => {
+          /* generic prompts stay */
+        });
+    };
+    load();
+    const onDocumentsChanged = () => load();
+    const onNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<{ view?: string }>).detail;
+      if (detail?.view === 'ask') load();
+    };
+    window.addEventListener('meridian:documents-changed', onDocumentsChanged);
+    window.addEventListener('meridian:navigate', onNavigate);
+    return () => {
+      disposed = true;
+      controller.abort();
+      window.removeEventListener('meridian:documents-changed', onDocumentsChanged);
+      window.removeEventListener('meridian:navigate', onNavigate);
     };
   }, [tenantId]);
   const [lens, setLens] = useState<EvidenceLensState>({
@@ -1292,7 +1331,7 @@ export function AskView({ onOpenSettings }: { onOpenSettings?: () => void }) {
                   key={message.id}
                   message={message}
                   onCitation={handleCitation}
-                  onOpenLens={(messageId, tab) => openLens(messageId, tab)}
+                  onOpenLens={openLens}
                   onOpenSettings={openSettings}
                 />
               ),

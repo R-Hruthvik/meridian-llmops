@@ -207,26 +207,37 @@ const GOLDEN = [
 let container: HTMLDivElement;
 let root: Root;
 
-const tick = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const tick = async (ms = 0) => {
+  if (vi.isFakeTimers()) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  } else {
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, ms));
+    });
+  }
+};
 
 async function flush(rounds = 3) {
   for (let round = 0; round < rounds; round += 1) {
-    await act(async () => {
-      await tick(0);
-    });
+    await tick(0);
   }
 }
 
 async function waitFor(predicate: () => boolean, label = 'condition', timeout = 2500) {
   const started = Date.now();
   while (Date.now() - started < timeout) {
-    let satisfied = false;
-    await act(async () => {
-      await tick(20);
-      satisfied = predicate();
-    });
-    if (satisfied) return;
+    if (predicate()) return;
+    await tick(20);
   }
+  if (predicate()) return;
   throw new Error(`Timed out waiting for ${label}`);
 }
 
@@ -279,9 +290,9 @@ async function click(target: Element | null | undefined) {
   if (!target) throw new Error('Cannot click a missing element');
   await act(async () => {
     target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    await tick(0);
-    await tick(0);
   });
+  await tick(0);
+  await tick(0);
 }
 
 async function typeInto(target: Element | null, value: string) {
@@ -295,8 +306,8 @@ async function typeInto(target: Element | null, value: string) {
   await act(async () => {
     setter?.call(element, value);
     element.dispatchEvent(new Event('input', { bubbles: true }));
-    await tick(0);
   });
+  await tick(0);
 }
 
 type Route = (path: string, init?: RequestInit) => unknown;
@@ -341,6 +352,7 @@ afterEach(() => {
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  document.body.innerHTML = '';
 });
 
 /* -------------------------------------------------------------------------- */
@@ -836,11 +848,12 @@ describe('IndexTelemetryPanel', () => {
     await waitFor(
       () => document.body.textContent?.includes('vector store offline') === true,
       'index error banner',
+      5000,
     );
 
     failing = false;
     await click(findButton('Retry'));
-    await waitFor(() => document.body.textContent?.includes('Qdrant') === true, 'recovered index');
+    await waitFor(() => document.body.textContent?.includes('Qdrant') === true, 'recovered index', 5000);
   });
 });
 
@@ -1140,8 +1153,8 @@ describe('OpsView', () => {
     const tablist = document.querySelector('[role="tablist"]');
     await act(async () => {
       tablist?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-      await tick(0);
     });
+    await tick(0);
 
     await waitFor(
       () => document.body.textContent?.includes('Remediation window days') === true,

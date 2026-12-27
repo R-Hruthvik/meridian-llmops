@@ -357,16 +357,22 @@ export function useAskStream(): UseAskStreamResult {
         const hint = asString(payload.name ?? payload.stage ?? payload.step).toLowerCase();
 
         if (TOKEN_EVENTS.has(name)) {
-          setStages((stages) =>
-            activateStage(
+          setStages((stages) => {
+            const generation = stages.find((stage) => stage.id === 'generation');
+            if (generation?.status === 'active') {
+              const genIdx = stages.findIndex((stage) => stage.id === 'generation');
+              const needsAdvance = stages.some((stage, i) => i < genIdx && stage.status === 'pending');
+              if (!needsAdvance) return stages;
+            }
+            return activateStage(
               stages.map((stage) =>
                 stage.id === 'generation' && stage.status === 'complete'
                   ? { ...stage, status: 'active' }
                   : stage,
               ),
               'generation',
-            ),
-          );
+            );
+          });
           pushToken(extractToken(data));
           return;
         }

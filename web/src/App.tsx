@@ -19,7 +19,7 @@
  * component is always mounted under `<AuthProvider>`.
  */
 import { MotionConfig } from 'framer-motion';
-import { Suspense, lazy, useEffect, useState, type ComponentType } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 
 import { StudioShell, type NavView } from './components/shell/StudioShell';
 import AskView from './features/ask/AskView';
@@ -90,6 +90,7 @@ function ViewFallback({ label }: { label: string }) {
 export function App() {
   const [activeView, setActiveView] = useState<NavView>(() => viewFromHash());
   const ActiveView = VIEWS[activeView];
+  const firstViewRef = useRef(true);
 
   /* URL is the source of truth for section: back/forward and deep links. */
   useEffect(() => {
@@ -101,12 +102,14 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const navigate = (view: NavView) => {
+  const navigate = useCallback((view: NavView) => {
     setActiveView(view);
     if (viewFromHash() !== view) {
       window.history.pushState(null, '', `#/${view}`);
     }
-  };
+  }, []);
+
+  const openSettings = useCallback(() => navigate('settings'), [navigate]);
 
   /* Ask stays mounted (state + stream survive navigation) but renders
      directly in the document, so the welcome hero is part of the first paint —
@@ -118,11 +121,17 @@ export function App() {
      shell hides it with `body[data-meridian-view]` when Ask is not active. */
   useEffect(() => {
     document.body.dataset.meridianView = activeView;
+    document.title = `${VIEW_LABELS[activeView]} · Meridian`;
     // P0: Ask stays mounted and its Evidence Lens is portaled to <body>, so it
     // would otherwise float over Ops/Vault/Settings after a tab switch. Close
-    // any open drawer/modal on navigation.
+    // any open drawer/modal on navigation via the registered event, not a
+    // synthetic Escape key that also hits unrelated global listeners.
     window.dispatchEvent(new CustomEvent('meridian:navigate', { detail: { view: activeView } }));
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    if (firstViewRef.current) {
+      firstViewRef.current = false;
+    } else {
+      document.getElementById('meridian-main')?.focus();
+    }
     // Defensive: if a drawer was force-hidden, never leave body scroll locked.
     // Real open modals will re-assert overflow on their own next render.
     requestAnimationFrame(() => {
@@ -135,7 +144,7 @@ export function App() {
     <MotionConfig reducedMotion="user">
       <StudioShell activeView={activeView} onNavigate={navigate}>
         <div data-view="ask" hidden={activeView !== 'ask'} className={activeView === 'ask' ? undefined : 'hidden'}>
-          <AskView onOpenSettings={() => navigate('settings')} />
+          <AskView onOpenSettings={openSettings} />
         </div>
         {activeView !== 'ask' ? (
           <div data-view={activeView}>

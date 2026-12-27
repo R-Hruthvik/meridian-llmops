@@ -24,11 +24,11 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { StatusBadge, type StatusTone } from '../../components/shell/StatusBadge';
 import { ApiError, apiFetch } from '../../core/api';
-import { AuthContext } from '../../core/auth';
+
 import { FADE_UP, SPRING_SNAPPY, STAGGER_CONTAINER, STAGGER_ITEM } from '../../core/motion';
 import type { GoldenCase, ReviewItemResponse } from '../../core/types';
 
@@ -561,7 +561,6 @@ export interface ReviewQueuePanelProps {
 }
 
 export function ReviewQueuePanel({ className, onStats, onExported }: ReviewQueuePanelProps) {
-  const { tenantId } = useContext(AuthContext) ?? { tenantId: 'default' };
   const [items, setItems] = useState<ReviewItemResponse[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);
@@ -592,25 +591,29 @@ export function ReviewQueuePanel({ className, onStats, onExported }: ReviewQueue
     [],
   );
 
-  const load = useCallback(async (mode: 'initial' | 'manual' = 'initial') => {
+  const load = useCallback(async (mode: 'initial' | 'manual' = 'initial', signal?: AbortSignal) => {
     if (mode === 'initial') setStatus('loading');
     else setRefreshing(true);
     setError(null);
     try {
-      const raw = await apiFetch<unknown>('/v1/review/items');
+      const raw = await apiFetch<unknown>('/v1/review/items', { signal });
+      if (signal?.aborted) return;
       setItems(normalizeReviewItems(raw));
       setStatus('ready');
     } catch (cause) {
+      if (signal?.aborted) return;
       setError(errorMessage(cause, 'Could not load the review queue'));
       setStatus('error');
     } finally {
-      setRefreshing(false);
+      if (!signal?.aborted) setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
-    void load('initial');
-  }, [load, tenantId]);
+    const controller = new AbortController();
+    void load('initial', controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
 
   const counts = useMemo(() => countByStatus(items), [items]);

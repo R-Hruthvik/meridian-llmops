@@ -35,7 +35,7 @@ vi.mock('../src/core/api', () => ({
 }));
 
 // Keep App test light: stub feature views so we only exercise shell wiring.
-// Ask stub portals a drawer to <body> and listens for Escape, like real EvidenceLens.
+// Ask stub portals a drawer to <body> and listens for Escape / meridian:navigate, like real EvidenceLens.
 vi.mock('../src/features/ask/AskView', async () => {
   const React = await import('react');
   const { createPortal } = await import('react-dom');
@@ -45,8 +45,13 @@ vi.mock('../src/features/ask/AskView', async () => {
       React.useEffect(() => {
         if (!open) return;
         const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+        const onNavigate = () => setOpen(false);
         window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
+        window.addEventListener('meridian:navigate', onNavigate);
+        return () => {
+          window.removeEventListener('keydown', onKey);
+          window.removeEventListener('meridian:navigate', onNavigate);
+        };
       }, [open]);
       return React.createElement('div', null,
         React.createElement('p', null, 'Ask stub'),
