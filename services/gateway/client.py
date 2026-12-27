@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -105,7 +105,8 @@ class LiteLLMClient:
                         self._safe_transport = PinnedAsyncHTTPTransport()
                     self._safe_transport.address_backend.pin(host, port, addresses)
                 result = get_client()
-                return await result if asyncio.iscoroutine(result) else result
+                client = await result if asyncio.iscoroutine(result) else result
+                return cast(httpx.AsyncClient, client)
         if self._client is not None and not self._client.is_closed and not pin:
             return self._client
         async with self._client_lock:
