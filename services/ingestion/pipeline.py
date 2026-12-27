@@ -361,9 +361,10 @@ class IngestionPipeline:
         except Exception as error:  # noqa: BLE001 - preserve the original ingestion failure
             logger.error("Rollback could not remove disk files for %s: %s", doc_id, error)
         try:
-            from packages.core.db import get_sync_session_factory
+            from packages.core.db import get_sync_session_factory, init_db_sync
             from packages.core.db_models import ORMDocument
 
+            init_db_sync()
             with get_sync_session_factory()() as session:
                 row = session.get(ORMDocument, doc_id)
                 if row is not None:
@@ -384,9 +385,10 @@ class IngestionPipeline:
         extracted_fields: list[dict[str, Any]] | None = None,
     ) -> None:
         """Upsert ORM rows so review/golden endpoints see ingested documents."""
-        from packages.core.db import get_sync_session_factory
+        from packages.core.db import get_sync_session_factory, init_db_sync
         from packages.core.db_models import ExtractedField, ORMChunk, ORMDocument, ReviewItem
 
+        init_db_sync()
         with get_sync_session_factory()() as session:
             existing = session.get(ORMDocument, doc_id)
             if existing is not None:
@@ -445,9 +447,10 @@ class IngestionPipeline:
 
     def _delete_relational(self, doc_id: str) -> None:
         """Remove ORM rows for a document (idempotent)."""
-        from packages.core.db import get_sync_session_factory
+        from packages.core.db import get_sync_session_factory, init_db_sync
         from packages.core.db_models import ORMDocument
 
+        init_db_sync()
         with get_sync_session_factory()() as session:
             row = session.get(ORMDocument, doc_id)
             if row is not None:
@@ -456,9 +459,10 @@ class IngestionPipeline:
 
     def _clear_relational(self, tenant_id: str | None = None) -> None:
         """Remove ORM document rows for one tenant or all tenants."""
-        from packages.core.db import get_sync_session_factory
+        from packages.core.db import get_sync_session_factory, init_db_sync
         from packages.core.db_models import ORMDocument
 
+        init_db_sync()
         with get_sync_session_factory()() as session:
             query = session.query(ORMDocument)
             if tenant_id is not None:

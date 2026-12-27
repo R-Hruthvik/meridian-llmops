@@ -42,11 +42,12 @@ def _safe_doc_path(directory: Path, doc_id: str) -> Path:
 def _delete_db_rows_for_document(doc_id: str, tenant_id: str | None = None) -> None:
     """Best-effort relational cleanup; ignores missing DB during isolated tests/tools."""
     try:
-        from packages.core.db import get_sync_session_factory
+        from packages.core.db import get_sync_session_factory, init_db_sync
         from packages.core.db_models import ORMDocument
     except Exception:  # noqa: BLE001 - best-effort cleanup when DB unavailable
         return
     try:
+        init_db_sync()
         with get_sync_session_factory()() as session:
             row = session.get(ORMDocument, doc_id)
             if row is None:

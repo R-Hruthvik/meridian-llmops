@@ -110,13 +110,31 @@ def get_sync_session_factory() -> sessionmaker[Session]:
     return _sync_session_factory
 
 
+_sync_db_initialized = False
+
+
+def init_db_sync() -> None:
+    """Create relational schema for sync ingestion paths (idempotent)."""
+    global _sync_db_initialized
+    from packages.core.db_models import Base
+
+    eng = get_sync_engine()
+    Base.metadata.create_all(eng)
+    with eng.begin() as conn:
+        _migrate_legacy_columns(conn)
+        if str(eng.url).startswith("sqlite"):
+            _set_schema_version(conn)
+    _sync_db_initialized = True
+
+
 def reset_sync_engine() -> None:
-    global _sync_engine, _sync_engine_url, _sync_session_factory
+    global _sync_engine, _sync_engine_url, _sync_session_factory, _sync_db_initialized
     if _sync_engine is not None:
         _sync_engine.dispose()
     _sync_engine = None
     _sync_engine_url = None
     _sync_session_factory = None
+    _sync_db_initialized = False
 
 
 class _LazyEngine:
