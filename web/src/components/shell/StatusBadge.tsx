@@ -60,6 +60,8 @@ export interface StatusBadgeProps {
   /** Native tooltip — use for "last checked 12:04:31" style context. */
   title?: string;
   className?: string;
+  /** Announce changes to screen readers. Off by default to avoid noisy live regions. */
+  live?: boolean;
 }
 
 function cx(...parts: Array<string | false | null | undefined>): string {
@@ -73,6 +75,7 @@ export function StatusBadge({
   size = 'md',
   title,
   className,
+  live = false,
 }: StatusBadgeProps) {
   const toneClasses = STATUS_TONE_CLASSES[tone];
   const sizeClasses = SIZE_CLASSES[size];
@@ -80,8 +83,7 @@ export function StatusBadge({
 
   return (
     <span
-      role="status"
-      aria-live="polite"
+      {...(live ? { role: 'status' as const, 'aria-live': 'polite' as const } : {})}
       title={title}
       className={cx(
         'inline-flex select-none items-center rounded-pill border font-medium tracking-[-0.01em]',

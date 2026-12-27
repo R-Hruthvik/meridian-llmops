@@ -144,7 +144,9 @@ function controlledStream(): ControlledStream {
   };
 }
 
-const tick = (ms = 60) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const tick = async (ms = 60) => {
+  await vi.advanceTimersByTimeAsync(ms);
+};
 
 /* -------------------------------------------------------------------------- */
 /* Hook harness                                                               */
@@ -160,6 +162,8 @@ function Probe() {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -176,6 +180,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
