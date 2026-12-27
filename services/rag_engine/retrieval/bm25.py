@@ -95,10 +95,11 @@ class BM25Index:
             lengths = np.asarray(
                 [index.doc_len[position] for position in positions], dtype=np.float64
             )
+            avgdl = float(index.avgdl) or 1.0
             weights = (
                 token_frequencies
                 * (index.k1 + 1)
-                / (token_frequencies + index.k1 * (1 - index.b + index.b * lengths / index.avgdl))
+                / (token_frequencies + index.k1 * (1 - index.b + index.b * lengths / avgdl))
             )
             postings[token] = (positions, weights)
         return postings

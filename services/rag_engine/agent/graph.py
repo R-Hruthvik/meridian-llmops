@@ -1,5 +1,6 @@
 """LangGraph workflow for grounded retrieval, generation, and verification."""
 
+import asyncio
 import json
 import logging
 import re
@@ -126,7 +127,7 @@ async def _stream_completion(
     caller's usage normalization, provenance, and tracing keep working unchanged.
     """
     pieces: list[str] = []
-    async for delta in client.chat_completion_stream(
+    stream = client.chat_completion_stream(
         messages=messages,
         model=model,
         provider=provider,
@@ -134,17 +135,18 @@ async def _stream_completion(
         base_url=base_url,
         temperature=0.0,
         max_tokens=600,
-    ):
+    )
+    async for delta in stream:
         pieces.append(delta)
         token_sink.put_nowait(delta)
     draft = "".join(pieces)
-    last = client.last_response or {}
-    served_model = last.get("model") or model
+    meta = getattr(stream, "meta", None) or {}
+    served_model = meta.get("model") or model
     return {
         "id": "cmpl-stream",
         "object": "chat.completion",
         "model": served_model,
-        "provider": last.get("provider") or provider,
+        "provider": meta.get("provider") or provider,
         "requested_model": model,
         "raw_response": {"model": served_model, "choices": [{"message": {"content": draft}}]},
         "choices": [
@@ -262,7 +264,7 @@ def build_rag_agent_graph(
         "I don't have enough information in the provided documents to answer that."
     )
 
-    def retrieve_node(state: RagAgentState, config: RunnableConfig) -> dict[str, Any]:
+    async def retrieve_node(state: RagAgentState, config: RunnableConfig) -> dict[str, Any]:
         query = state.get("current_search_query") or state["query"]
         cycle = state.get("cycle_count", 0) + 1
         configured_top_k, _ = resolve_retrieval_breadth(config)
@@ -282,7 +284,7 @@ def build_rag_agent_graph(
             retrieve_options["flagged_chunk_ids"] = flagged_chunk_ids
         if state.get("session_id"):
             retrieve_options["session_id"] = state.get("session_id")
-        result = retriever.retrieve(query, **retrieve_options)
+        result = await asyncio.to_thread(retriever.retrieve, query, **retrieve_options)
         # Replace semantics: this cycle's sources supersede the previous
         # cycle's (no accumulation across cycles), deduped by chunk_id and
         # sliced to the (capped) effective top_k after dedupe.

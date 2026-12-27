@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import httpx
@@ -51,9 +52,9 @@ class MeridianClient:
             headers["X-API-Key"] = key
         return headers
 
-    def _http(self) -> Any:
+    def _http(self) -> AbstractContextManager[httpx.Client]:
         if self._client is not None:
-            return self._client
+            return nullcontext(self._client)
         return httpx.Client(base_url=self.base_url, timeout=self.timeout, transport=self.transport)
 
     def request(
@@ -67,28 +68,23 @@ class MeridianClient:
         headers: dict[str, str] | None = None,
         admin: bool = False,
         timeout: float | None = None,
-        stream: bool = False,
     ) -> httpx.Response:
         merged = self._headers(admin)
         if headers:
             merged.update(headers)
-        client = self._http()
-        try:
-            if path.startswith(("http://", "https://")):
-                url = path
-            else:
-                url = path
-            response: httpx.Response = client.request(
-                method,
-                url,
-                params=params,
-                json=json,
-                data=data,
-                headers=merged,
-                timeout=timeout if timeout is not None else self.timeout,
-            )
-        except httpx.HTTPError as exc:
-            raise MeridianConnectionError(str(exc)) from exc
+        with self._http() as client:
+            try:
+                response: httpx.Response = client.request(
+                    method,
+                    path,
+                    params=params,
+                    json=json,
+                    data=data,
+                    headers=merged,
+                    timeout=timeout if timeout is not None else self.timeout,
+                )
+            except httpx.HTTPError as exc:
+                raise MeridianConnectionError(str(exc)) from exc
         return response
 
     def get(self, path: str, *, admin: bool = False, **kwargs: Any) -> httpx.Response:
@@ -136,8 +132,7 @@ class MeridianClient:
         payload = {"query": query, "top_k": top_k}
         headers = self._headers(admin=False)
         headers["Accept"] = "text/event-stream"
-        client = self._http()
-        with client.stream(
+        with self._http() as client, client.stream(
             "POST", "/v1/query/stream", json=payload, headers=headers, timeout=self.timeout
         ) as response:
             if response.status_code >= 400:

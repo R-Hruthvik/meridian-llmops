@@ -9,6 +9,7 @@ from services.ingestion.parsers.pdf_ocr import is_usable_ocr_text, ocr_page_text
 
 _HYPHEN_BREAK = re.compile(r"(\w)-\n(\w)")
 _WS = re.compile(r"[ \t]+")
+MAX_PDF_PAGES = 100
 
 
 def _normalize_page_text(text: str) -> str:
@@ -32,6 +33,9 @@ def parse_pdf(data: bytes, title: str = "") -> ParsedDocument:
             raise
         except Exception as error:
             raise ParseError("PDF is encrypted and cannot be read without a password") from error
+
+    if len(reader.pages) > MAX_PDF_PAGES:
+        raise ParseError(f"PDF exceeds {MAX_PDF_PAGES} page limit")
 
     page_texts: list[str] = []
     page_dimensions: list[tuple[float, float]] = []

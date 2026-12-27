@@ -543,6 +543,7 @@ async def query_endpoint(
 
         # 2. LangGraph Agent Execution
         with trace.span("langgraph-cyclic-agent") as span:
+            flagged_chunk_ids = await _review_flags(db, tenant_id)
             initial_state: dict[str, Any] = {
                 "query": sanitized_query,
                 "current_search_query": sanitized_query,
@@ -553,7 +554,7 @@ async def query_endpoint(
                 "max_cycles": req.max_cycles,
                 "is_refusal": False,
                 "tenant_id": tenant_id,
-                "flagged_chunk_ids": sorted(await _review_flags(db, tenant_id)),
+                "flagged_chunk_ids": sorted(flagged_chunk_ids),
                 "answer_status": "answered",
                 "verification_result": None,
                 "timings_ms": {},
@@ -588,7 +589,7 @@ async def query_endpoint(
     chunks_data = [
         SearchResult.model_validate(chunk) for chunk in final_state.get("retrieved_chunks", [])
     ]
-    flagged_chunk_ids = await _review_flags(db, tenant_id) & {
+    flagged_chunk_ids = flagged_chunk_ids & {
         chunk.chunk_id for chunk in chunks_data
     }
     logger.info("RAG query completed", extra={"request_id": request_id, "trace_id": trace.id})
@@ -655,7 +656,8 @@ async def _stream_query_response(
     if output_guardrails_enabled:
         guardrails = _resolve_output_guardrails(None)
         if guardrails is None:
-            yield _sse_event("error", {"message": "Output guardrails unavailable"})
+            error_payload = {"code": "stream_error", "message": "Output guardrails unavailable."}
+            yield _sse_event("error", error_payload)
             return
         screen = _StreamingOutputScreen(guardrails)
 
@@ -765,7 +767,9 @@ async def _stream_query_response(
     final_state = outcome["final_state"]
     error = outcome["error"]
     if error is not None:
-        yield _sse_event("error", {"message": str(error)})
+        logger.warning("Query stream failed: %s", error, exc_info=error)
+        error_payload = {"code": "stream_error", "message": str(error) or "Query stream failed."}
+        yield _sse_event("error", error_payload)
         return
 
     finalized = _finalize_query_result(final_state, output_guardrails_enabled)
@@ -832,6 +836,8 @@ async def query_stream_endpoint(
         sanitized_query = guard_result.sanitized_text
 
     request_id = str(uuid.uuid4())
+    flagged_chunk_ids = await _review_flags(db, tenant_id)
+    await db.close()
     return StreamingResponse(
         _stream_query_response(
             req=req,
@@ -839,7 +845,7 @@ async def query_stream_endpoint(
             sanitized_query=sanitized_query,
             request_id=request_id,
             output_guardrails_enabled=output_guardrails_enabled,
-            flagged_chunk_ids=await _review_flags(db, tenant_id),
+            flagged_chunk_ids=flagged_chunk_ids,
             request=request,
         ),
         media_type="text/event-stream",

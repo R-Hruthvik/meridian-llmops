@@ -225,7 +225,7 @@ def _get_document_list_response(tenant_id: str) -> dict[str, Any]:
 @router.get("/v1/documents")
 async def list_documents_endpoint(tenant_id: str = Depends(require_user)):
     """Lists all stored documents in the permanent knowledge base catalog."""
-    return _get_document_list_response(tenant_id)
+    return await asyncio.to_thread(_get_document_list_response, tenant_id)
 
 
 @router.get("/v1/documents/catalog")
@@ -236,7 +236,7 @@ async def catalog_alias_endpoint(tenant_id: str = Depends(require_user)):
         Use :get:`/v1/documents` instead.
     """
     # Keep this static alias before the /{doc_id} routes below.
-    response = _get_document_list_response(tenant_id)
+    response = await asyncio.to_thread(_get_document_list_response, tenant_id)
     from fastapi.responses import JSONResponse
 
     return JSONResponse(content=response, headers={"Deprecation": "true", "Sunset": "2027-01-01"})

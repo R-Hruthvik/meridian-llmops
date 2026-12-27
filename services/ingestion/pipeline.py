@@ -151,6 +151,14 @@ class IngestionPipeline:
                 tenant_id=tenant_id,
                 content_hash=digest,
             )
+            self._persist_relational(
+                doc_id=doc_id,
+                title=parsed.title,
+                source=filename,
+                source_format=source_format,
+                tenant_id=tenant_id,
+                chunks=chunks,
+            )
             # Publish the final count before replacement. If publication fails,
             # the old version is still intact and the new one can be rolled back.
             if previous_id is not None and previous_id != doc_id:
@@ -263,25 +271,35 @@ class IngestionPipeline:
                     content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 )
                 created_at = meta_record.get("created_at", "")
+                self._persist_relational(
+                    doc_id=doc_id,
+                    title=parsed.title,
+                    source=source,
+                    source_format=source_format,
+                    tenant_id=tenant_id,
+                    chunks=chunks,
+                )
                 prev_total = self._manifest_chunk_count()
-                previous_chunks = 0
                 if previous_id is not None and previous_id != doc_id:
                     previous_doc = self.storage.get_document(previous_id, tenant_id=tenant_id)
-                    previous_chunks = (
-                        len(previous_doc.get("chunks", [])) if previous_doc else 0
+                    previous_chunks = len(previous_doc.get("chunks", [])) if previous_doc else 0
+                    final_count = (
+                        prev_total - previous_chunks + len(chunks)
+                        if prev_total is not None
+                        else len(self.storage.load_all_chunks()) - previous_chunks
                     )
+                    # Publish before deleting old so a publish failure cannot lose data.
+                    self._publish_manifest(chunk_count=final_count)
                     try:
                         self._delete_document(
                             previous_id, publish_manifest=False, tenant_id=tenant_id
                         )
                     except Exception:  # noqa: BLE001
                         logger.warning("Could not delete previous document %s", previous_id)
-                        previous_chunks = 0
-                self._publish_manifest(
-                    chunk_count=prev_total - previous_chunks + len(chunks)
-                    if prev_total is not None
-                    else None
-                )
+                else:
+                    self._publish_manifest(
+                        chunk_count=prev_total + len(chunks) if prev_total is not None else None
+                    )
         except Exception as error:
             self._rollback(doc_id, tenant_id)
             raise IngestionError(f"Failed to ingest text {title!r}: {error}") from error
@@ -342,6 +360,116 @@ class IngestionPipeline:
             self.storage.remove_document_files(doc_id)
         except Exception as error:  # noqa: BLE001 - preserve the original ingestion failure
             logger.error("Rollback could not remove disk files for %s: %s", doc_id, error)
+        try:
+            from packages.core.db import get_sync_session_factory, init_db_sync
+            from packages.core.db_models import ORMDocument
+
+            init_db_sync()
+            with get_sync_session_factory()() as session:
+                row = session.get(ORMDocument, doc_id)
+                if row is not None:
+                    session.delete(row)
+                    session.commit()
+        except Exception as error:  # noqa: BLE001 - preserve the original ingestion failure
+            logger.error("Rollback could not remove ORM rows for %s: %s", doc_id, error)
+
+    def _persist_relational(
+        self,
+        *,
+        doc_id: str,
+        title: str,
+        source: str,
+        source_format: str,
+        tenant_id: str,
+        chunks: list[Chunk],
+        extracted_fields: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Upsert ORM rows so review/golden endpoints see ingested documents."""
+        from packages.core.db import get_sync_session_factory, init_db_sync
+        from packages.core.db_models import ExtractedField, ORMChunk, ORMDocument, ReviewItem
+
+        init_db_sync()
+        with get_sync_session_factory()() as session:
+            existing = session.get(ORMDocument, doc_id)
+            if existing is not None:
+                session.delete(existing)
+                session.flush()
+            session.add(
+                ORMDocument(
+                    id=doc_id,
+                    title=title,
+                    file_type=source_format,
+                    source_uri=source,
+                    tenant_id=tenant_id,
+                    processing_status="processed",
+                )
+            )
+            for chunk in chunks:
+                meta = chunk.metadata or {}
+                raw_page = meta.get("page_start", meta.get("page", 1))
+                try:
+                    page = int(raw_page)
+                except (TypeError, ValueError):
+                    page = 1
+                session.add(
+                    ORMChunk(
+                        id=chunk.id,
+                        document_id=doc_id,
+                        chunk_type=str(meta.get("chunk_type", "text")),
+                        content=chunk.text,
+                        page=page,
+                        section=chunk.section_heading or "General",
+                        bbox=meta.get("bbox"),
+                        embedding_id=chunk.id,
+                    )
+                )
+            for field_data in extracted_fields or []:
+                field = ExtractedField(
+                    id=str(field_data.get("id") or uuid.uuid4().hex),
+                    document_id=doc_id,
+                    field_name=str(field_data["field_name"]),
+                    value=str(field_data.get("value", "")),
+                    confidence=float(field_data.get("confidence", 0.0)),
+                    provenance_chunk_id=field_data.get("provenance_chunk_id"),
+                    provenance_page=int(field_data.get("provenance_page", 1)),
+                    review_status="pending",
+                )
+                session.add(field)
+                session.flush()
+                session.add(
+                    ReviewItem(
+                        extracted_field_id=field.id,
+                        tenant_id=tenant_id,
+                        status="pending",
+                    )
+                )
+            session.commit()
+
+    def _delete_relational(self, doc_id: str) -> None:
+        """Remove ORM rows for a document (idempotent)."""
+        from packages.core.db import get_sync_session_factory, init_db_sync
+        from packages.core.db_models import ORMDocument
+
+        init_db_sync()
+        with get_sync_session_factory()() as session:
+            row = session.get(ORMDocument, doc_id)
+            if row is not None:
+                session.delete(row)
+                session.commit()
+
+    def _clear_relational(self, tenant_id: str | None = None) -> None:
+        """Remove ORM document rows for one tenant or all tenants."""
+        from packages.core.db import get_sync_session_factory, init_db_sync
+        from packages.core.db_models import ORMDocument
+
+        init_db_sync()
+        with get_sync_session_factory()() as session:
+            query = session.query(ORMDocument)
+            if tenant_id is not None:
+                query = query.filter(ORMDocument.tenant_id == tenant_id)
+            for row in query.all():
+                session.delete(row)
+            session.commit()
 
     def _manifest_chunk_count(self) -> int | None:
         """Last published chunk total (O(1)); None when no manifest exists."""
@@ -446,6 +574,7 @@ class IngestionPipeline:
             self.vector_store.delete_document(doc_id, tenant_id=tenant_id)
             if not self.storage.delete_document(doc_id, tenant_id=tenant_id):
                 raise OSError(f"Disk records for {doc_id} disappeared during deletion")
+            self._delete_relational(doc_id)
         except Exception as error:
             for path, contents in disk_snapshot:
                 try:
@@ -490,6 +619,7 @@ class IngestionPipeline:
             self.vector_store.clear(tenant_id=tenant_id)
         except Exception:
             logger.exception("Vector store clear failed during clear_all")
+        self._clear_relational(tenant_id=tenant_id)
         self._publish_manifest()
         return count
 

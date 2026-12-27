@@ -30,6 +30,8 @@ RECREATE_ENV = "MERIDIAN_QDRANT_ALLOW_RECREATE"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 # Fields that identify a point; a count alone cannot prove they are correct.
 _PAYLOAD_IDENTITY = ("chunk_id", "document_id", "tenant_id", "filename")
+# Cap warm reconcile cache so long-lived processes do not grow without bound.
+_DOC_POINT_IDS_MAX = 2048
 
 
 def point_id(chunk_id: str, tenant_id: str = "default") -> str:
@@ -233,6 +235,8 @@ class QdrantChunkStore:
                 f"unexpected {sorted(set(stored) - set(expected_chunks))[:5]}"
             )
         self._doc_point_ids[key] = expected_points
+        while len(self._doc_point_ids) > _DOC_POINT_IDS_MAX:
+            self._doc_point_ids.pop(next(iter(self._doc_point_ids)))
         return stored
 
     def upsert_chunks(
@@ -349,6 +353,8 @@ class QdrantChunkStore:
             return [
                 ChunkHit(chunk=self._chunk(hit.payload), score=hit.score) for hit in response.points
             ]
+        except IndexReadError:
+            raise
         except Exception as error:
             raise IndexReadError(f"Qdrant search failed: {error}") from error
 
@@ -357,6 +363,8 @@ class QdrantChunkStore:
             return self.client.count(
                 self.collection_name, count_filter=self._filter(tenant_id, document_id), exact=True
             ).count
+        except IndexReadError:
+            raise
         except Exception as error:
             raise IndexReadError(f"Qdrant count failed: {error}") from error
 
@@ -404,6 +412,8 @@ class QdrantChunkStore:
         """
         try:
             return [self._chunk(payload) for payload in self._payloads(self._filter(tenant_id))]
+        except IndexReadError:
+            raise
         except Exception as error:
             raise IndexReadError(f"Qdrant chunk read failed: {error}") from error
 

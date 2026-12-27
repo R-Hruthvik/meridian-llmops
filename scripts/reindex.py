@@ -28,6 +28,73 @@ from services.ingestion.storage import DocumentStorageManager, get_default_stora
 from services.ingestion.vector_store import QdrantChunkStore, point_id
 
 
+def _sync_relational_from_disk(storage: DocumentStorageManager) -> None:
+    """Keep SQLite document/chunk rows aligned with disk source of truth."""
+    from packages.core.db import get_sync_engine, get_sync_session_factory
+    from packages.core.db_models import Base, ORMChunk, ORMDocument
+
+    Base.metadata.create_all(bind=get_sync_engine())
+    docs = storage.list_documents()
+    disk_ids = {str(doc["id"]) for doc in docs if doc.get("id")}
+    with get_sync_session_factory()() as session:
+        for existing in session.query(ORMDocument).all():
+            if existing.id not in disk_ids:
+                session.delete(existing)
+        session.flush()
+        for doc in docs:
+            doc_id = str(doc.get("id") or "")
+            if not doc_id:
+                continue
+            orm_doc = session.get(ORMDocument, doc_id)
+            title = str(doc.get("title") or doc.get("filename") or "Untitled")
+            source = str(doc.get("filename") or doc.get("original_path") or "")
+            file_type = str(doc.get("format") or "unknown")
+            tenant_id = str(doc.get("tenant_id") or "default")
+            if orm_doc is None:
+                orm_doc = ORMDocument(
+                    id=doc_id,
+                    title=title,
+                    file_type=file_type,
+                    source_uri=source,
+                    tenant_id=tenant_id,
+                    processing_status="processed",
+                )
+                session.add(orm_doc)
+                session.flush()
+            else:
+                orm_doc.title = title
+                orm_doc.file_type = file_type
+                orm_doc.source_uri = source
+                orm_doc.tenant_id = tenant_id
+                orm_doc.processing_status = "processed"
+                for old_chunk in list(orm_doc.chunks):
+                    session.delete(old_chunk)
+                session.flush()
+            for chunk in storage.get_document_chunks(doc_id):
+                meta = chunk.metadata or {}
+                raw_page = meta.get("page_start", meta.get("page", 1))
+                try:
+                    page = int(raw_page)
+                except (TypeError, ValueError):
+                    page = 1
+                chunk_id = str(chunk.id or "")
+                if not chunk_id:
+                    continue
+                session.add(
+                    ORMChunk(
+                        id=chunk_id,
+                        document_id=doc_id,
+                        chunk_type=str(meta.get("chunk_type", "text")),
+                        content=chunk.text,
+                        page=page,
+                        section=chunk.section_heading or "General",
+                        bbox=meta.get("bbox"),
+                        embedding_id=chunk_id,
+                    )
+                )
+        session.commit()
+
+
 def reindex(
     storage: DocumentStorageManager,
     client: QdrantClient,
@@ -118,6 +185,7 @@ def reindex(
     if count != len(chunks):
         raise RuntimeError(f"Reindex count mismatch: Qdrant={count}, disk={len(chunks)}")
     storage.remove_legacy_embeddings()
+    _sync_relational_from_disk(storage)
     manifest = IndexManifest(
         embedder.model_name, embedder.dim, CHUNKER_VERSION, datetime.now(UTC).isoformat(), count
     )

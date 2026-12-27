@@ -190,12 +190,10 @@ def _iter_api_routes(routes):
 
 
 def test_every_rag_and_gateway_route_is_authenticated_except_health():
-    from services.gateway.app import app as gateway_app
     from services.rag_engine.app import app as rag_app
 
     apps_and_public_health = (
         (rag_app, {"/health", "/health/live", "/health/ready"}),
-        (gateway_app, {"/health"}),
     )
     for app, public_health in apps_and_public_health:
         found_public_health = set()
@@ -291,6 +289,19 @@ def test_configured_keys_cache_supports_lru_style_clear(mapped_keys):
     auth._configured_keys.cache_clear()
     second = auth._configured_keys()
     assert first is not second
+
+
+def test_invalid_api_keys_fail_closed(monkeypatch):
+    from packages.core.settings import get_settings
+
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.setenv("API_KEYS", "{not-json")
+    get_settings.cache_clear()
+    auth.clear_configured_keys_cache()
+    with pytest.raises(RuntimeError, match="API_KEYS must be a JSON object"):
+        auth._configured_keys()
+    get_settings.cache_clear()
+    auth.clear_configured_keys_cache()
 
 
 def test_configured_keys_cache_ttl(mapped_keys, monkeypatch):

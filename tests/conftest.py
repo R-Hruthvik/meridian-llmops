@@ -79,7 +79,7 @@ def app_test_embedder(monkeypatch, tmp_path):
     monkeypatch.setenv("MERIDIAN_STORAGE_ROOT", str(storage_root))
 
     auth._rate_limits.clear()
-    settings_file = Path("/tmp/meridian_test_settings.json")
+    settings_file = storage_root / ".meridian_settings.json"
     try:
         settings_file.unlink(missing_ok=True)
     except OSError:

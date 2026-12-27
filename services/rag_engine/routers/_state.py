@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import tempfile
 from collections.abc import MutableMapping
 from contextvars import ContextVar
 from pathlib import Path
@@ -231,7 +232,7 @@ def _get_settings_file() -> Path:
     if override:
         return Path(override) / ".meridian_settings.json"
     if os.environ.get("APP_ENV") == "testing":
-        return Path("/tmp/meridian_test_settings.json")
+        return Path(f"/tmp/meridian_test_settings_{os.getpid()}.json")
     return Path(__file__).parents[2] / ".meridian_settings.json"
 
 
@@ -280,6 +281,29 @@ _default_llm_settings: dict[str, Any] = {
 }
 
 
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(temp, 0o600)
+        except OSError:
+            pass
+        os.replace(temp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
 def _load_persisted_settings() -> dict[str, Any]:
     settings = dict(_default_llm_settings)
     settings_file = _current_settings_file()
@@ -320,8 +344,7 @@ def _load_persisted_settings() -> dict[str, Any]:
         save_secrets(secrets_file, secrets)
         try:
             preferences = {k: v for k, v in settings.items() if not k.endswith(SECRET_SUFFIX)}
-            settings_file.write_text(json.dumps(preferences, indent=2), encoding="utf-8")
-            os.chmod(settings_file, 0o600)
+            _atomic_write_json(settings_file, preferences)
         except OSError:
             logger.warning("Could not remove migrated secrets from settings file.")
     settings.update(secrets)
@@ -426,9 +449,7 @@ def _save_persisted_settings(settings: dict[str, Any]) -> None:
         settings_file.parent.mkdir(parents=True, exist_ok=True)
         if secrets:
             save_secrets(secrets_file, secrets)
-        with open(settings_file, "w", encoding="utf-8") as f:
-            json.dump(merged, f, indent=2)
-        os.chmod(settings_file, 0o600)
+        _atomic_write_json(settings_file, merged)
     except (OSError, ValueError, TypeError):
         logger.warning("Could not save settings.")
 

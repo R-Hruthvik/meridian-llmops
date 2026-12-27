@@ -7,19 +7,20 @@ so the test suite's monkeypatches on ``routers.api`` keep taking effect.
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from packages.core.config import get_settings
 from packages.core.models import IndexStatusResponse
 from services.ingestion.manifest import check_consistency
 from services.ingestion.storage import get_default_storage_root
-from services.rag_engine.deps import require_admin, require_user
+from services.rag_engine.deps import get_settings, require_admin, require_user
 from services.rag_engine.index_inspector import build_index_status
 from services.rag_engine.routers._state import (
     _is_llm_configured,
     ingestion_pipeline_ref,
+    logger,
     retriever_ref,
     tracer_ref,
     vector_store_ref,
@@ -54,14 +55,13 @@ retriever = retriever_ref
 tracer = tracer_ref
 
 
-def _storage_layout() -> StorageLayout | None:
+def _storage_layout(settings: Any) -> StorageLayout | None:
     """Reads the storage layout and vector backend from the live wiring.
 
     Embedded Qdrant (``qdrant_local``) ignores payload indexes, so the mode has
     to be visible where operators look. Never raises: Ops must keep answering.
     """
     try:
-        settings = get_settings()
         storage = getattr(ingestion_pipeline, "storage", None)
         root = Path(getattr(storage, "root_dir", None) or get_default_storage_root())
         directories = {
@@ -116,10 +116,17 @@ async def health_check(
     request: Request,
     x_api_key: str | None = Header(None, alias="X-API-Key"),
     x_tenant_id: str | None = Header(None, alias="X-Tenant-Id"),
+    settings: Any = Depends(get_settings),
 ):
     response = {"status": "healthy", "service": "meridian-rag-engine"}
     if x_api_key is None:
         return response
+
+    app_settings = settings or getattr(request.app.state, "settings", None)
+    if app_settings is None:
+        from packages.core.config import get_settings as _settings_fallback
+
+        app_settings = _settings_fallback()
 
     tenant_id = await require_user(x_api_key=x_api_key, x_tenant_id=x_tenant_id, request=request)
     return {
@@ -127,7 +134,7 @@ async def health_check(
         # Non-admin storage summary on this already user-accessible response:
         # backend mode only (never paths or secrets) beside the tenant-scoped
         # live counts below, which any authenticated user already receives.
-        "vector_backend": get_settings().vector_backend,
+        "vector_backend": app_settings.vector_backend,
         # Live count, same source as /v1/documents - a boot-time snapshot went stale on ingest.
         "storage_documents": len(
             await asyncio.to_thread(ingestion_pipeline.get_documents, tenant_id=tenant_id)
@@ -144,12 +151,20 @@ async def get_metrics(tenant_id: str = Depends(require_admin)):
 
 
 @router.get("/v1/index/status", response_model=OpsIndexStatus)
-async def get_index_status(tenant_id: str = Depends(require_admin)):
+async def get_index_status(
+    tenant_id: str = Depends(require_admin),
+    settings: Any = Depends(get_settings),
+):
     """Inspects the live index and storage state behind every subsystem.
 
     Always answers 200 (given valid auth) - a down backend is reported as a
     degraded fallback, because describing degraded state is the point.
     """
+    app_settings = settings
+    if app_settings is None:
+        from packages.core.config import get_settings as _settings_fallback
+
+        app_settings = _settings_fallback()
     # Same session factory the rest of the platform uses; no new client is built.
     from packages.core.db import AsyncSessionLocal
 
@@ -160,7 +175,7 @@ async def get_index_status(tenant_id: str = Depends(require_admin)):
             db=db,
         )
     status.llm_configured = _is_llm_configured()
-    return OpsIndexStatus(**status.model_dump(), storage=_storage_layout())
+    return OpsIndexStatus(**status.model_dump(), storage=_storage_layout(app_settings))
 
 
 @router.post("/v1/reindex")
@@ -169,8 +184,9 @@ async def reindex_endpoint(request: Request, tenant_id: str = Depends(require_ad
     try:
         manifest = await asyncio.to_thread(ingestion_pipeline.reindex_all)
     except Exception as error:
-        raise HTTPException(status_code=500, detail=f"Reindex failed: {error}") from error
-    disk_chunks = len(ingestion_pipeline.storage.load_all_chunks())
+        logger.exception("Reindex failed")
+        raise HTTPException(status_code=500, detail="Reindex failed.") from error
+    disk_chunks = len(await asyncio.to_thread(ingestion_pipeline.storage.load_all_chunks))
     request.app.state.index_consistency = await asyncio.to_thread(
         check_consistency,
         request.app.state.settings,

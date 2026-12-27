@@ -67,7 +67,8 @@ def test_poor_local_ocr_uses_page_image_api_key_in_header_not_url(monkeypatch):
     monkeypatch.setattr(
         "packages.core.settings.get_settings",
         lambda: SimpleNamespace(
-            ocr_api_key=SimpleNamespace(get_secret_value=lambda: "secret-value")
+            enable_external_ocr=True,
+            ocr_api_key=SimpleNamespace(get_secret_value=lambda: "secret-value"),
         ),
     )
     captured = {}
@@ -126,7 +127,8 @@ def test_low_quality_hosted_ocr_is_rejected(monkeypatch):
     monkeypatch.setattr(
         "packages.core.settings.get_settings",
         lambda: SimpleNamespace(
-            ocr_api_key=SimpleNamespace(get_secret_value=lambda: "secret-value")
+            enable_external_ocr=True,
+            ocr_api_key=SimpleNamespace(get_secret_value=lambda: "secret-value"),
         ),
     )
 

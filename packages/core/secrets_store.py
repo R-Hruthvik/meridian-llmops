@@ -6,10 +6,9 @@ from pathlib import Path
 SECRET_SUFFIX = ("_api_key", "_secret", "_password")
 
 
-def save_prefs(path, prefs):
+def save_prefs(path: Path, prefs: dict) -> None:
     clean = {k: v for k, v in prefs.items() if not k.endswith(SECRET_SUFFIX)}
-    path.write_text(json.dumps(clean, indent=2), encoding="utf-8")
-    os.chmod(path, 0o600)
+    _atomic_write_json(Path(path), clean)
 
 
 def load_secrets(path: Path) -> dict:
@@ -23,6 +22,10 @@ def load_secrets(path: Path) -> dict:
 
 
 def save_secrets(path: Path, secrets: dict) -> None:
+    _atomic_write_json(path, secrets)
+
+
+def _atomic_write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
@@ -33,7 +36,7 @@ def save_secrets(path: Path, secrets: dict) -> None:
         stream_context = os.fdopen(descriptor, "w", encoding="utf-8")
         descriptor = -1
         with stream_context as stream:
-            json.dump(secrets, stream, indent=2)
+            json.dump(payload, stream, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

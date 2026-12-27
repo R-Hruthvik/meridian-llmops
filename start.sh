@@ -29,13 +29,11 @@ print_help() {
     echo "  --prod, -p       Build frontend (web/dist) and serve unified from FastAPI (:8000)"
     echo "  --build, -b      Build frontend and start server in production mode"
     echo "  --backend-only   Start only the FastAPI RAG engine backend (:8000)"
-    echo "  --gateway-only   Start only the AI Gateway proxy (:8001)"
     echo "  --check-qdrant   Validate Qdrant backend configuration and exit"
     echo "  --help, -h       Show this help message"
     echo ""
     echo "Environment Variables:"
     echo "  PORT             Backend port (default: 8000)"
-    echo "  GATEWAY_PORT     Gateway port (default: 8001; PORT is used when explicitly set)"
     echo "  HOST             Backend host (default: 0.0.0.0)"
     echo "  VITE_PORT        Frontend dev port (default: 5173)"
     echo ""
@@ -260,10 +258,6 @@ while [[ $# -gt 0 ]]; do
             MODE="backend"
             shift
             ;;
-        --gateway-only)
-            MODE="gateway"
-            shift
-            ;;
         --check-qdrant)
             if validate_qdrant_setup; then
                 exit 0
@@ -284,9 +278,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [ "$MODE" = "gateway" ]; then
-    GATEWAY_PORT="${GATEWAY_PORT:-${PORT:-8001}}"
-fi
 PORT="${PORT:-8000}"
 
 # Auth keys: environment, then .env.local, then .env (shared project config).
@@ -373,12 +364,9 @@ fi
 
 print_banner
 
-# Skip compose/Qdrant checks for gateway-only mode; the gateway does not use Qdrant.
-if [ "$MODE" != "gateway" ]; then
-    start_docker_stack
-    ensure_python_deps
-    preflight_app_dependencies
-fi
+start_docker_stack
+ensure_python_deps
+preflight_app_dependencies
 
 BACKEND_PID=""
 FRONTEND_PID=""
@@ -480,14 +468,6 @@ elif [ "$MODE" = "backend" ]; then
     echo -e "${YELLOW}Press Ctrl+C to stop.${NC}\n"
 
     run_foreground $PYTHON_CMD -m uvicorn services.rag_engine.app:app --host "$HOST" --port "$PORT" --reload
-
-elif [ "$MODE" = "gateway" ]; then
-    ensure_python_deps
-    echo -e "${BLUE}Starting AI Gateway at http://${HOST}:${GATEWAY_PORT}${NC}"
-    echo -e "${BLUE}API Documentation: http://localhost:${GATEWAY_PORT}/docs${NC}"
-    echo -e "${YELLOW}Press Ctrl+C to stop.${NC}\n"
-
-    run_foreground $PYTHON_CMD -m uvicorn services.gateway.app:app --host "$HOST" --port "$GATEWAY_PORT" --reload
 
 elif [ "$MODE" = "dev" ]; then
     ensure_python_deps

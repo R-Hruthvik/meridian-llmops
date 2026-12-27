@@ -12,7 +12,7 @@ from services.ingestion.pipeline import IngestionPipeline
 from services.rag_engine import app as app_module
 from services.rag_engine.retrieval.bm25 import BM25Index
 from services.rag_engine.retrieval.hybrid import HybridRetriever
-from tests.fakes import FakeEmbedder, make_vector_store
+from tests.fakes import FakeEmbedder, FakeLLM, make_vector_store
 
 
 @pytest.fixture
@@ -36,12 +36,32 @@ def tenant_client(tmp_path, monkeypatch):
     vector_store = make_vector_store(embedder)
     pipeline = IngestionPipeline(vector_store, embedder=embedder, storage_root=tmp_path)
     retriever = HybridRetriever(embedder, vector_store)
+    llm = FakeLLM()
     monkeypatch.setattr(app_module, "vector_store", vector_store)
     monkeypatch.setattr(app_module, "ingestion_pipeline", pipeline)
     monkeypatch.setattr(app_module, "retriever", retriever)
+    monkeypatch.setattr(app_module, "llm_client", llm)
+    settings = app_module._core_get_settings()
+    monkeypatch.setattr(
+        app_module,
+        "agent_graph",
+        app_module.build_rag_agent_graph(
+            retriever=retriever,
+            llm_client=llm,
+            llm_config_getter=app_module._resolve_active_llm_config_with_secrets,
+            min_dense_score=settings.min_dense_score,
+            debug_log_prompts=settings.debug_log_prompts,
+        ),
+    )
+    llm_snapshot = dict(app_module._runtime_llm_settings)
+    app_module._runtime_llm_settings.update(
+        {"active_provider": "openai", "openai_api_key": "test-key-not-real", "default_model": "gpt-4o-mini"}
+    )
     client = TestClient(app_module.app)
     yield client, pipeline, retriever
     vector_store.client.close()
+    app_module._runtime_llm_settings.clear()
+    app_module._runtime_llm_settings.update(llm_snapshot)
     get_settings.cache_clear()
 
 
@@ -123,3 +143,29 @@ def test_index_diagnostics_are_reserved_for_platform_admin(tenant_client):
     client, _, _ = tenant_client
     assert client.get("/v1/index/status", headers={"X-API-Key": "tenant-a-key"}).status_code == 403
     assert client.get("/v1/index/status", headers={"X-API-Key": "operator-key"}).status_code == 200
+
+
+def test_query_endpoints_are_tenant_isolated(tenant_client):
+    client, pipeline, retriever = tenant_client
+    pipeline.ingest_text("Tenant B secret: ALPHA-999.", "B doc", source="b.md", tenant_id="tenant-b")
+    pipeline.ingest_text("Tenant A public: BETA-111.", "A doc", source="a.md", tenant_id="tenant-a")
+    retriever.update_chunks(pipeline.vector_store.get_all_chunks("tenant-a"), tenant_id="tenant-a")
+    retriever.update_chunks(pipeline.vector_store.get_all_chunks("tenant-b"), tenant_id="tenant-b")
+    consistency = type("C", (), {"ok": True, "reason": "ok"})()
+    app_module.app.state.index_consistency = consistency
+    app_module._index_consistency = consistency
+
+    headers_a = {"X-API-Key": "tenant-a-key"}
+    payload = {"query": "secret ALPHA BETA", "top_k": 5}
+
+    res = client.post("/v1/query", json=payload, headers=headers_a)
+    assert res.status_code == 200
+    body = json.dumps(res.json())
+    assert "ALPHA-999" not in body
+    assert "tenant-b" not in body.lower()
+
+    with client.stream("POST", "/v1/query/stream", json=payload, headers=headers_a) as stream_res:
+        assert stream_res.status_code == 200
+        streamed = "".join(stream_res.iter_text())
+    assert "ALPHA-999" not in streamed
+    assert '"tenant-b"' not in streamed.lower()
