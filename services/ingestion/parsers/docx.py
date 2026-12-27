@@ -4,11 +4,27 @@ from packages.core.errors import ParseError
 from packages.core.models import DocumentFormat
 from services.ingestion.parsers.base import Block, ParsedDocument
 
+MAX_ZIP_MEMBERS = 500
+MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+
 
 def parse_docx(data: bytes, title: str = "") -> ParsedDocument:
     import io
+    import zipfile
 
     import docx
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            members = archive.infolist()
+            if len(members) > MAX_ZIP_MEMBERS:
+                raise ParseError(f"DOCX exceeds {MAX_ZIP_MEMBERS} zip member limit")
+            if sum(member.file_size for member in members) > MAX_UNCOMPRESSED_BYTES:
+                raise ParseError("DOCX exceeds 100 MB uncompressed size limit")
+    except ParseError:
+        raise
+    except (OSError, zipfile.BadZipFile) as error:
+        raise ParseError(f"Could not read DOCX: {error}") from error
 
     try:
         document = docx.Document(io.BytesIO(data))

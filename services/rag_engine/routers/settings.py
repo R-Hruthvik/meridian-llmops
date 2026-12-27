@@ -26,7 +26,6 @@ from services.rag_engine.deps import require_admin, require_user
 from services.rag_engine.routers._state import (
     LEGACY_PROVIDER_REMOVED_MESSAGE,
     _active_services,
-    _is_masked,
     _merge_preserving_saved,
     _model_fetch_get,
     _resolve_active_llm_config_with_secrets,
@@ -35,6 +34,7 @@ from services.rag_engine.routers._state import (
     _settings_lock,
     get_legacy_provider_removed,
     llm_client_ref,
+    logger,
     masked_llm_view,
     normalize_legacy_provider,
     retriever_ref,
@@ -87,6 +87,22 @@ def _sanitize_url(value: Any) -> Any:
         return value
     netloc = parsed.netloc.rsplit("@", 1)[-1]
     return urlunparse(parsed._replace(netloc=netloc))
+
+
+def _model_ids_from_response(data: Any, *, field: str = "id", container: str = "data") -> list[str]:
+    if not isinstance(data, dict):
+        return []
+    items = data.get(container)
+    if not isinstance(items, list):
+        return []
+    ids: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        value = item.get(field)
+        if isinstance(value, str) and value:
+            ids.append(value)
+    return ids
 
 
 def _provider_reachability(
@@ -257,6 +273,7 @@ async def get_providers_status(tenant_id: str = Depends(require_admin)):
     }
     if active in provider_urls:
         provider_urls[active] = active_config["base_url"]
+    provider_urls = {name: _sanitize_url(url) for name, url in provider_urls.items()}
     prov_models = _runtime_llm_settings.get("provider_models", {})
 
     providers_info = [
@@ -374,6 +391,7 @@ async def get_providers_status(tenant_id: str = Depends(require_admin)):
 @router.post("/v1/settings/llm")
 async def update_llm_settings(
     payload: UpdateLLMSettingsRequest,
+    request: Request,
     tenant_id: str = Depends(require_admin),
 ):
     """Updates runtime LLM API keys and default model and persists to disk safely."""
@@ -381,6 +399,7 @@ async def update_llm_settings(
     submitted_provider = updates.pop("provider", None)
     submitted_model = updates.pop("model", None)
 
+    old_client = None
     async with _settings_lock:
         normalize_legacy_provider()
         if submitted_provider is not None:
@@ -441,33 +460,45 @@ async def update_llm_settings(
         new_llm_client = LiteLLMClient(
             allow_private_provider_urls=_settings.allow_private_provider_urls
         )
-        llm_client = new_llm_client
-        try:
-            import services.rag_engine.routers.api as _api
-
-            _api.llm_client = new_llm_client  # type: ignore[assignment]
-        except (ImportError, RuntimeError):
-            pass
         new_agent_graph = build_rag_agent_graph(
             retriever=retriever,
-            llm_client=llm_client,
+            llm_client=new_llm_client,
             llm_config_getter=_resolve_active_llm_config_with_secrets,
             min_dense_score=_settings.min_dense_score,
             debug_log_prompts=_settings.debug_log_prompts,
             verify_mode=_settings.verify_mode,
             tracer=tracer,
         )
+
+        app_state = getattr(getattr(request, "app", None), "state", None)
+        old_client = getattr(app_state, "llm_client", None)
+        if app_state is not None:
+            app_state.llm_client = new_llm_client
+            app_state.agent_graph = new_agent_graph
+            app_state.runtime_llm_settings = dict(_runtime_llm_settings)
+
         active = _active_services.get()
         if active is not None:
             active["llm_client"] = new_llm_client
             active["agent_graph"] = new_agent_graph
+            if app_state is not None:
+                active["runtime_llm_settings"] = app_state.runtime_llm_settings
         # Invalidate cached default services so stale clients are not reused.
         try:
             import services.rag_engine.routers.api as _api
 
+            _api.llm_client = new_llm_client  # type: ignore[assignment]
             _api._default_service_cache = None
         except (ImportError, RuntimeError):
             pass
+
+        if old_client is not None and old_client is not new_llm_client:
+            close = getattr(old_client, "close", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001 - close failures must not fail the settings update
+                    logger.warning("Failed to close previous LLM client during settings update.", exc_info=True)
 
     return masked_llm_view(dict(_runtime_llm_settings))
 
@@ -525,7 +556,7 @@ async def test_and_fetch_models(
                 resp = await _model_fetch_get(client, transport, provider, url, headers)
                 if resp.status_code == 200:
                     data = resp.json()
-                    all_ids = [m["id"] for m in data.get("data", [])]
+                    all_ids = _model_ids_from_response(data)
                     models = sorted(
                         [
                             m
@@ -554,7 +585,7 @@ async def test_and_fetch_models(
                 resp = await _model_fetch_get(client, transport, provider, url, headers)
                 if resp.status_code == 200:
                     data = resp.json()
-                    models = [m["id"] for m in data.get("data", [])]
+                    models = _model_ids_from_response(data)
                     status_msg = (
                         f"Successfully authenticated with Anthropic! Fetched {len(models)} models."
                     )
@@ -562,15 +593,8 @@ async def test_and_fetch_models(
                 elif resp.status_code == 401:
                     status_msg = "Authentication Failed (HTTP 401): The provided Anthropic API key is invalid."
                 elif resp.status_code == 404:
-                    models = [
-                        "claude-3-7-sonnet-20250219",
-                        "claude-3-5-sonnet-20241022",
-                        "claude-3-5-haiku-20241022",
-                        "claude-3-opus-20240229",
-                        "claude-3-haiku-20240307",
-                    ]
-                    status_msg = "Anthropic API Key verified! Loaded standard Claude model suite."
-                    is_success = True
+                    status_msg = "Anthropic models endpoint not found (HTTP 404). Key was not verified."
+                    is_success = False
                 else:
                     status_msg = f"Anthropic error (HTTP {resp.status_code})."
 
@@ -582,7 +606,7 @@ async def test_and_fetch_models(
                 resp = await _model_fetch_get(client, transport, provider, url, headers)
                 if resp.status_code == 200:
                     data = resp.json()
-                    models = [m["id"] for m in data.get("data", [])]
+                    models = _model_ids_from_response(data)
                     status_msg = (
                         f"Successfully authenticated with Groq Cloud! Fetched {len(models)} models."
                     )
@@ -600,7 +624,7 @@ async def test_and_fetch_models(
                 resp = await _model_fetch_get(client, transport, provider, url, headers)
                 if resp.status_code == 200:
                     data = resp.json()
-                    models = [m["id"] for m in data.get("data", [])]
+                    models = _model_ids_from_response(data)
                     status_msg = (
                         f"Successfully authenticated with OpenRouter! Fetched {len(models)} models."
                     )
@@ -620,7 +644,7 @@ async def test_and_fetch_models(
                 resp = await _model_fetch_get(client, transport, provider, url, headers)
                 if resp.status_code == 200:
                     data = resp.json()
-                    models = [m["id"] for m in data.get("data", [])]
+                    models = _model_ids_from_response(data)
                     status_msg = (
                         f"Successfully authenticated with DeepSeek! Fetched {len(models)} models."
                     )
@@ -639,7 +663,7 @@ async def test_and_fetch_models(
                 resp = await _model_fetch_get(client, transport, provider, target_url)
                 if resp.status_code == 200:
                     data = resp.json()
-                    models = [m["name"] for m in data.get("models", [])]
+                    models = _model_ids_from_response(data, field="name", container="models")
                     status_msg = f"Successfully connected to local Ollama! Found {len(models)} installed models."
                     is_success = True
                 else:
@@ -655,7 +679,7 @@ async def test_and_fetch_models(
                 resp = await _model_fetch_get(client, transport, provider, target_url, headers)
                 if resp.status_code == 200:
                     data = resp.json()
-                    models = [m["id"] for m in data.get("data", [])]
+                    models = _model_ids_from_response(data)
                     status_msg = (
                         f"Successfully connected to custom endpoint! Fetched {len(models)} models."
                     )
@@ -667,30 +691,10 @@ async def test_and_fetch_models(
                 else:
                     status_msg = f"Endpoint error (HTTP {resp.status_code})."
 
-    except (httpx.HTTPError, httpx.RequestError, OSError, ValueError, KeyError) as exc:
-        detail = str(exc).strip()
-        if detail:
-            status_msg = f"Connection Failed: Could not reach {provider} endpoint ({detail})."
-        else:
-            status_msg = f"Connection Failed: Could not reach {provider} endpoint."
+    except (httpx.HTTPError, httpx.RequestError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        logger.warning("Provider model fetch failed for %s: %s", provider, exc)
+        status_msg = f"Connection Failed: Could not reach {provider} endpoint."
         is_success = False
-
-    if is_success and models:
-        # Cache successfully verified models & endpoints
-        async with _settings_lock:
-            if "provider_available_models" not in _runtime_llm_settings:
-                _runtime_llm_settings["provider_available_models"] = {}
-            _runtime_llm_settings["provider_available_models"][provider] = models
-            if api_key and not _is_masked(api_key):
-                _runtime_llm_settings[f"{provider}_api_key"] = api_key
-            if (
-                base_url
-                and provider
-                in ["openai", "anthropic", "groq", "openrouter", "deepseek", "ollama", "custom"]
-                and not _is_masked(base_url)
-            ):
-                _runtime_llm_settings[f"{provider}_base_url"] = base_url
-            await asyncio.to_thread(_save_persisted_settings, dict(_runtime_llm_settings))
 
     elapsed_ms = (time.time() - start_time) * 1000
 

@@ -21,6 +21,17 @@ logger = logging.getLogger("meridian.gateway.client")
 
 
 
+class ChatCompletionStream:
+    """Async-iterable stream that exposes per-call provider/model metadata."""
+
+    def __init__(self, agen: AsyncIterator[str], meta: dict[str, Any]):
+        self._agen = agen
+        self.meta = meta
+
+    def __aiter__(self) -> AsyncIterator[str]:
+        return self._agen
+
+
 class LiteLLMClient:
     """Dispatch chat completions to LiteLLM or a supported direct provider."""
 
@@ -42,9 +53,9 @@ class LiteLLMClient:
         )
         self._safe_transport: PinnedAsyncHTTPTransport | None = None
         self._client: httpx.AsyncClient | None = None
+        self._client_lock = asyncio.Lock()
         self._served_seq = 0
         self._last_served: dict[str, Any] | None = None
-        self.last_response: dict[str, Any] | None = None
 
     def served_snapshot(self) -> tuple[int, str | None, str | None, str | None, bool]:
         served = self._last_served or {}
@@ -80,6 +91,49 @@ class LiteLLMClient:
                 transport=transport,
             )
         return self._client
+
+    async def _ensure_client(
+        self, *, host: str, port: int, addresses: list[str] | tuple[str, ...], pin: bool
+    ) -> httpx.AsyncClient:
+        # Compat: legacy tests monkeypatch _get_client() to inject a fake client.
+        get_client = getattr(self, "_get_client", None)
+        if get_client is not None:
+            underlying = getattr(get_client, "__func__", get_client)
+            if underlying is not LiteLLMClient._get_client:
+                if pin:
+                    if self._safe_transport is None:
+                        self._safe_transport = PinnedAsyncHTTPTransport()
+                    self._safe_transport.address_backend.pin(host, port, addresses)
+                result = get_client()
+                return await result if asyncio.iscoroutine(result) else result
+        if self._client is not None and not self._client.is_closed and not pin:
+            return self._client
+        async with self._client_lock:
+            if pin:
+                if self._safe_transport is None:
+                    self._safe_transport = PinnedAsyncHTTPTransport()
+                self._safe_transport.address_backend.pin(host, port, list(addresses))
+            if self._client is None or self._client.is_closed:
+                transport = self._transport
+                if transport is None:
+                    if self._safe_transport is None:
+                        self._safe_transport = PinnedAsyncHTTPTransport()
+                    transport = self._safe_transport
+                self._client = httpx.AsyncClient(
+                    timeout=httpx.Timeout(connect=5.0, read=60.0, write=60.0, pool=5.0),
+                    limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+                    follow_redirects=False,
+                    trust_env=False,
+                    transport=transport,
+                )
+            return self._client
+
+    async def _drop_client(self) -> None:
+        async with self._client_lock:
+            client = self._client
+            self._client = None
+        if client is not None and not client.is_closed:
+            await client.aclose()
 
     async def close(self) -> None:
         if self._client is not None and not self._client.is_closed:
@@ -258,19 +312,25 @@ class LiteLLMClient:
             )
         except ProviderURLNotAllowed as error:
             raise ProviderConfigError(target_provider, "Provider URL is not allowed") from error
-        if self._transport is None:
-            if self._safe_transport is None:
-                self._safe_transport = PinnedAsyncHTTPTransport()
-            if self._safe_transport is None:
-                raise RuntimeError("safe transport is not initialized")
-            self._safe_transport.address_backend.pin(host, port, addresses)
-            self._get_client()
+        client = await self._ensure_client(
+            host=host,
+            port=port,
+            addresses=addresses,
+            pin=self._transport is None,
+        )
 
         for attempt in range(3):
             try:
-                resp = await self._get_client().post(endpoint, headers=headers, json=payload)
-                if resp.status_code in (429, *range(500, 600)) and attempt < 2:
-                    await asyncio.sleep(0.5 * (attempt + 1))
+                resp = await client.post(endpoint, headers=headers, json=payload)
+                if resp.status_code == 429 and attempt < 2:
+                    retry_after = resp.headers.get("Retry-After")
+                    delay = 0.5 * (attempt + 1)
+                    if retry_after:
+                        try:
+                            delay = max(0.0, min(float(retry_after), 10.0))
+                        except ValueError:
+                            pass
+                    await asyncio.sleep(delay)
                     continue
                 if resp.status_code < 200 or resp.status_code >= 300:
                     provider_message = self._redact_literal(resp.text, target_key)[:500]
@@ -341,12 +401,6 @@ class LiteLLMClient:
                     ) from exc
                 served_model = upstream_model or model
                 self._record_served(target_provider, served_model, model, bool(content.strip()))
-                self.last_response = {
-                    "provider": target_provider,
-                    "requested_model": model,
-                    "model": served_model,
-                    "raw": data,
-                }
                 if not content.strip():
                     raise ProviderError(
                         target_provider,
@@ -372,7 +426,16 @@ class LiteLLMClient:
             except ProviderError:
                 raise
             except httpx.HTTPError as exc:
-                self._client = None
+                await self._drop_client()
+                if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException)) and attempt < 2:
+                    await asyncio.sleep(0.5 * (attempt + 1))
+                    client = await self._ensure_client(
+                        host=host,
+                        port=port,
+                        addresses=addresses,
+                        pin=self._transport is None,
+                    )
+                    continue
                 raise ProviderError(
                     target_provider,
                     502,
@@ -421,7 +484,7 @@ class LiteLLMClient:
             pieces.append(piece)
         return pieces
 
-    async def chat_completion_stream(
+    def chat_completion_stream(
         self,
         messages: list[dict[str, str]],
         model: str = "gpt-4o-mini",
@@ -430,96 +493,103 @@ class LiteLLMClient:
         provider: str | None = None,
         api_key: str | None = None,
         base_url: str | None = None,
-    ) -> AsyncIterator[str]:
-        """Yield assistant text deltas from a provider's streaming completion."""
-        endpoint, headers, payload, target_key, target_provider = self._build_request(
-            messages, model, temperature, max_tokens, provider, api_key, base_url, stream=True
-        )
-        headers["Accept"] = "text/event-stream"
-        try:
-            _, host, port, addresses = validate_provider_url(
-                target_provider,
-                endpoint,
-                allow_private=self.allow_private_provider_urls,
-                resolve=self._transport is None,
-            )
-        except ProviderURLNotAllowed as error:
-            raise ProviderConfigError(target_provider, "Provider URL is not allowed") from error
-        if self._transport is None:
-            if self._safe_transport is None:
-                self._safe_transport = PinnedAsyncHTTPTransport()
-            if self._safe_transport is None:
-                raise RuntimeError("safe transport is not initialized")
-            self._safe_transport.address_backend.pin(host, port, addresses)
-            self._get_client()
+    ) -> ChatCompletionStream:
+        """Yield assistant text deltas from a provider's streaming completion.
 
-        upstream_model: str | None = None
-        has_content = False
-        try:
-            async with self._get_client().stream(
-                "POST", endpoint, headers=headers, json=payload
-            ) as response:
-                if response.status_code < 200 or response.status_code >= 300:
-                    body = (await response.aread()).decode("utf-8", "replace")
-                    provider_message = self._redact_literal(body, target_key)[:500]
-                    status = 429 if response.status_code == 429 else 502
-                    raise ProviderError(
-                        target_provider,
-                        status,
-                        f"Provider {target_provider} returned HTTP {response.status_code}",
-                        provider_message,
-                    )
-                async for line in response.aiter_lines():
-                    stripped = line.strip()
-                    if not stripped.startswith("data:"):
-                        continue
-                    raw = stripped[5:].strip()
-                    if not raw or raw == "[DONE]":
-                        continue
-                    try:
-                        chunk = self._redact(json.loads(raw), target_key)
-                    except json.JSONDecodeError as exc:
-                        raise ProviderError(
-                            target_provider,
-                            502,
-                            f"Provider {target_provider} returned an invalid completion response",
-                            str(exc),
-                        ) from exc
-                    if not isinstance(chunk, dict):
-                        raise ProviderError(
-                            target_provider,
-                            502,
-                            f"Provider {target_provider} returned an invalid completion response",
-                            "stream chunk must be a JSON object",
-                        )
-                    upstream_model = upstream_model or self._stream_model(chunk, target_provider)
-                    try:
-                        pieces = self._stream_deltas(chunk, target_provider)
-                    except TypeError as exc:
-                        raise ProviderError(
-                            target_provider,
-                            502,
-                            f"Provider {target_provider} returned an invalid completion response",
-                            str(exc),
-                        ) from exc
-                    for piece in pieces:
-                        if piece:
-                            has_content = True
-                            yield piece
-        except ProviderError:
-            raise
-        except httpx.HTTPError as exc:
-            self._client = None
-            raise ProviderError(
-                target_provider,
-                502,
-                f"Provider {target_provider} request failed",
-                self._redact_literal(str(exc), target_key),
-            ) from exc
-        self._record_served(target_provider, upstream_model or model, model, has_content)
-        self.last_response = {
-            "provider": target_provider,
+        The returned object is async-iterable and exposes ``meta`` after iteration.
+        """
+        meta: dict[str, Any] = {
+            "provider": (provider or "").lower() or "litellm",
             "requested_model": model,
-            "model": upstream_model or model,
-            "raw": None,
+            "model": model,
         }
+
+        async def _run() -> AsyncIterator[str]:
+            endpoint, headers, payload, target_key, target_provider = self._build_request(
+                messages, model, temperature, max_tokens, provider, api_key, base_url, stream=True
+            )
+            headers["Accept"] = "text/event-stream"
+            try:
+                _, host, port, addresses = validate_provider_url(
+                    target_provider,
+                    endpoint,
+                    allow_private=self.allow_private_provider_urls,
+                    resolve=self._transport is None,
+                )
+            except ProviderURLNotAllowed as error:
+                raise ProviderConfigError(target_provider, "Provider URL is not allowed") from error
+            client = await self._ensure_client(
+                host=host,
+                port=port,
+                addresses=addresses,
+                pin=self._transport is None,
+            )
+
+            upstream_model: str | None = None
+            has_content = False
+            try:
+                async with client.stream("POST", endpoint, headers=headers, json=payload) as response:
+                    if response.status_code < 200 or response.status_code >= 300:
+                        body = (await response.aread()).decode("utf-8", "replace")
+                        provider_message = self._redact_literal(body, target_key)[:500]
+                        status = 429 if response.status_code == 429 else 502
+                        raise ProviderError(
+                            target_provider,
+                            status,
+                            f"Provider {target_provider} returned HTTP {response.status_code}",
+                            provider_message,
+                        )
+                    async for line in response.aiter_lines():
+                        stripped = line.strip()
+                        if not stripped.startswith("data:"):
+                            continue
+                        raw = stripped[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            continue
+                        try:
+                            chunk = self._redact(json.loads(raw), target_key)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderError(
+                                target_provider,
+                                502,
+                                f"Provider {target_provider} returned an invalid completion response",
+                                str(exc),
+                            ) from exc
+                        if not isinstance(chunk, dict):
+                            raise ProviderError(
+                                target_provider,
+                                502,
+                                f"Provider {target_provider} returned an invalid completion response",
+                                "stream chunk must be a JSON object",
+                            )
+                        upstream_model = upstream_model or self._stream_model(chunk, target_provider)
+                        try:
+                            pieces = self._stream_deltas(chunk, target_provider)
+                        except TypeError as exc:
+                            raise ProviderError(
+                                target_provider,
+                                502,
+                                f"Provider {target_provider} returned an invalid completion response",
+                                str(exc),
+                            ) from exc
+                        for piece in pieces:
+                            if piece:
+                                has_content = True
+                                yield piece
+            except ProviderError:
+                raise
+            except httpx.HTTPError as exc:
+                await self._drop_client()
+                raise ProviderError(
+                    target_provider,
+                    502,
+                    f"Provider {target_provider} request failed",
+                    self._redact_literal(str(exc), target_key),
+                ) from exc
+            served_model = upstream_model or model
+            self._record_served(target_provider, served_model, model, has_content)
+            meta["provider"] = target_provider
+            meta["requested_model"] = model
+            meta["model"] = served_model
+
+        return ChatCompletionStream(_run(), meta)

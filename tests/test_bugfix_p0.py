@@ -220,7 +220,7 @@ class TestFix5RateLimiter:
     def test_rate_limiter_concurrent_requests(self):
         """Fire concurrent requests and verify exactly the right number succeed."""
         from services.gateway import auth
-        from services.gateway.app import app
+        from services.rag_engine.app import app
 
         # Reset the rate limits for this test
         auth._rate_limits.clear()
@@ -254,7 +254,7 @@ class TestFix5RateLimiter:
         """Different keys have independent rate limits regardless of tenant headers."""
         import json
 
-        from services.gateway.app import app
+        from services.rag_engine.app import app
 
         monkeypatch.setenv(
             "API_KEYS",

@@ -3,8 +3,11 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
+from typing import Any, cast
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from packages.core.db_models import ExtractedField, ORMChunk, ORMDocument, ReviewItem
@@ -100,25 +103,46 @@ async def process_review_action(
     action = action_data.action.lower()
 
     if action == "approve":
-        item.status = "approved"
-        field.review_status = "approved"
+        new_status = "approved"
+        corrected_value = item.corrected_value
+        field_value = field.value
+        field_status = "approved"
     elif action == "reject":
-        item.status = "rejected"
-        field.review_status = "rejected"
+        new_status = "rejected"
+        corrected_value = item.corrected_value
+        field_value = field.value
+        field_status = "rejected"
     elif action == "correct":
         if not action_data.corrected_value:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Corrected value required"
             )
-        item.status = "corrected"
-        item.corrected_value = action_data.corrected_value
-        field.value = action_data.corrected_value
-        field.review_status = "corrected"
+        new_status = "corrected"
+        corrected_value = action_data.corrected_value
+        field_value = action_data.corrected_value
+        field_status = "corrected"
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid action")
 
-    item.notes = action_data.notes
-    item.reviewed_at = datetime.now(UTC)
+    reviewed_at = datetime.now(UTC)
+    updated = await db.execute(
+        update(ReviewItem)
+        .where(ReviewItem.id == item_id, ReviewItem.status == "pending")
+        .values(
+            status=new_status,
+            corrected_value=corrected_value,
+            notes=action_data.notes,
+            reviewed_at=reviewed_at,
+        )
+    )
+    if cast(CursorResult[Any], updated).rowcount != 1:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Review item already processed"
+        )
+
+    field.review_status = field_status
+    field.value = field_value
     await db.commit()
 
     return ReviewItemResponse(
@@ -126,12 +150,12 @@ async def process_review_action(
         extracted_field_id=field.id,
         document_id=field.document_id,
         field_name=field.field_name,
-        value=field.value,
+        value=field_value,
         confidence=field.confidence,
         provenance_page=field.provenance_page,
-        status=item.status,
-        corrected_value=item.corrected_value,
-        notes=item.notes,
+        status=new_status,
+        corrected_value=corrected_value,
+        notes=action_data.notes,
     )
 
 

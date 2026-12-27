@@ -42,7 +42,7 @@ from services.gateway.client import LiteLLMClient
 from services.gateway.guardrails.input_rails import InputGuardrails
 from services.gateway.guardrails.output_rails import OutputGuardrails
 from services.ingestion.embedder import FastEmbedEmbedder
-from services.ingestion.manifest import ConsistencyReport, check_consistency
+from services.ingestion.manifest import check_consistency
 from services.ingestion.pipeline import IngestionPipeline
 from services.ingestion.vector_store import QdrantChunkStore
 from services.rag_engine.agent.graph import build_rag_agent_graph
@@ -143,56 +143,6 @@ from services.rag_engine.routers.settings import (
 )
 from services.rag_engine.routers.settings import router as settings_router
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Initialize the semantic model once before serving or loading persisted chunks."""
-    settings = app.state.settings or _core_get_settings()
-    app.state.settings = settings
-    validate_auth_configuration()
-    _validate_production(settings)
-    if ingestion_pipeline.embedder is None:
-        embedder = await asyncio.to_thread(
-            FastEmbedEmbedder,
-            settings.embedding_model,
-            cache_path=settings.fastembed_cache_path,
-            expected_dim=settings.qdrant_vector_dim,
-        )
-        ingestion_pipeline.embedder = embedder
-    retriever.embedder = ingestion_pipeline.embedder
-    retriever.reranker = None
-    if settings.reranker == "lexical":
-        retriever.reranker = LexicalReranker()
-    elif settings.reranker == "cross_encoder":
-        retriever.reranker = await asyncio.to_thread(
-            CrossEncoderReranker, settings.reranker_model, settings.fastembed_cache_path
-        )
-    await asyncio.to_thread(vector_store.ensure_collection)
-    docs_loaded = await asyncio.to_thread(ingestion_pipeline.load_persisted_knowledge_base)
-    logger.info("Hydrated %d documents from dedicated storage.", docs_loaded)
-    retriever.update_chunks(vector_store.get_all_chunks(None))
-    global _index_consistency, _service_status
-    disk_chunks = await asyncio.to_thread(lambda: len(ingestion_pipeline.storage.load_all_chunks()))
-    qdrant_points = await asyncio.to_thread(vector_store.count)
-    _index_consistency = await asyncio.to_thread(
-        check_consistency, settings, qdrant_points, disk_chunks
-    )
-    app.state.index_consistency = _index_consistency
-    app.state.service_status = await asyncio.to_thread(_check_docker_services, settings)
-    _service_status = app.state.service_status
-    if _index_consistency.ok:
-        logger.info("Index consistent: %d chunks across disk and Qdrant.", disk_chunks)
-    else:
-        logger.error(
-            "Index inconsistent; queries are refused until reindex: %s", _index_consistency.reasons
-        )
-    try:
-        await init_db()
-    except Exception as e:  # noqa: BLE001 - preserve existing database startup behavior
-        logger.warning("Database initialization warning: %s", e)
-    yield
-
-
 router = APIRouter(dependencies=[Depends(get_services)])
 router.include_router(review_router)
 router.include_router(ops_router)
@@ -234,14 +184,13 @@ async def limit_model_fetch_json_body(request: Request, call_next):
     return await call_next(request)
 
 
-# Startup consistency verdict; None until the lifespan has run.
-_index_consistency: ConsistencyReport | None = None
-
-# Service readiness tracking
-_service_status: dict[str, Any] = {
+_DEFAULT_SERVICE_STATUS: dict[str, dict[str, Any]] = {
     "qdrant": {"status": "unknown", "endpoint": "", "reachable": False},
     "litellm": {"status": "unknown", "endpoint": "", "reachable": False},
 }
+# Compat names: tests/conftest monkeypatch these; runtime owner is app.state.
+_index_consistency = None
+_service_status = {name: dict(status) for name, status in _DEFAULT_SERVICE_STATUS.items()}
 
 
 def _probe_http(url: str, timeout: float = 2.0) -> bool:
@@ -345,59 +294,62 @@ def _log_service_banner(statuses: dict[str, Any]) -> None:
     logger.info("\n".join(lines))
 
 
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    """App lifespan: build services, run startup checks, close on exit."""
+    service_overrides = dict(getattr(application.state, "service_overrides", {}) or {})
+    runtime_settings = application.state.settings or _core_get_settings()
+    application.state.settings = runtime_settings
+    if getattr(application.state, "use_legacy_services", False):
+        runtime_settings = _settings._target()
+        application.state.settings = runtime_settings
+        services = _default_services()
+        services["runtime_llm_settings"] = _runtime_llm_settings._target()
+    else:
+        required_services = {
+            "vector_store",
+            "ingestion_pipeline",
+            "tracer",
+            "retriever",
+            "llm_client",
+            "input_guardrails",
+            "output_guardrails",
+            "agent_graph",
+        }
+        if required_services.issubset(service_overrides):
+            services = dict(service_overrides)
+        else:
+            services = _build_services(runtime_settings)
+            services.update(service_overrides)
+        services["runtime_llm_settings"] = service_overrides.get(
+            "runtime_llm_settings", _load_persisted_settings()
+        )
+    for name, service in services.items():
+        setattr(application.state, name, service)
+    token = _active_services.set({**services, "settings": runtime_settings})
+    try:
+        await _startup(application, runtime_settings)
+        yield
+    finally:
+        try:
+            llm = getattr(application.state, "llm_client", None)
+            closer = getattr(llm, "close", None)
+            if callable(closer):
+                await closer()
+        except Exception:  # noqa: BLE001
+            logger.debug("LLM client close failed", exc_info=True)
+        _active_services.reset(token)
+
+
 def create_app(settings=None, overrides=None) -> FastAPI:
     """Create a FastAPI app with per-instance services initialized at startup."""
     service_overrides = dict(overrides or {})
-
-    @asynccontextmanager
-    async def app_lifespan(application: FastAPI):
-        runtime_settings = application.state.settings or _core_get_settings()
-        application.state.settings = runtime_settings
-        if getattr(application.state, "use_legacy_services", False):
-            runtime_settings = _settings._target()
-            application.state.settings = runtime_settings
-            services = _default_services()
-            services["runtime_llm_settings"] = _runtime_llm_settings._target()
-        else:
-            required_services = {
-                "vector_store",
-                "ingestion_pipeline",
-                "tracer",
-                "retriever",
-                "llm_client",
-                "input_guardrails",
-                "output_guardrails",
-                "agent_graph",
-            }
-            if required_services.issubset(service_overrides):
-                services = dict(service_overrides)
-            else:
-                services = _build_services(runtime_settings)
-                services.update(service_overrides)
-            services["runtime_llm_settings"] = service_overrides.get(
-                "runtime_llm_settings", _load_persisted_settings()
-            )
-        for name, service in services.items():
-            setattr(application.state, name, service)
-        token = _active_services.set({**services, "settings": runtime_settings})
-        try:
-            await _startup(application, runtime_settings)
-            yield
-        finally:
-            try:
-                llm = getattr(application.state, "llm_client", None)
-                closer = getattr(llm, "close", None)
-                if callable(closer):
-                    await closer()
-            except Exception:  # noqa: BLE001
-                logger.debug("LLM client close failed", exc_info=True)
-            _active_services.reset(token)
 
     application = FastAPI(
         title="Meridian LLMOps RAG Engine",
         version="0.1.0",
         description="Production-grade Self-Healing Agentic RAG Platform with Guardrails and Tracing",
-        lifespan=app_lifespan,
+        lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -430,7 +382,7 @@ def create_app(settings=None, overrides=None) -> FastAPI:
     application.state.settings = settings
     application.state.service_overrides = service_overrides
     application.state.service_status = {
-        name: dict(status) for name, status in _service_status.items()
+        name: dict(status) for name, status in _DEFAULT_SERVICE_STATUS.items()
     }
     return application
 
@@ -536,10 +488,6 @@ async def _startup(application: FastAPI, settings) -> None:
         )
     if "service_status" not in service_overrides:
         application.state.service_status = await asyncio.to_thread(_check_docker_services, settings)
-    if getattr(application.state, "use_legacy_services", False):
-        global _index_consistency, _service_status
-        _index_consistency = application.state.index_consistency
-        _service_status = application.state.service_status
     _log_service_banner(application.state.service_status)
     try:
         await init_db()

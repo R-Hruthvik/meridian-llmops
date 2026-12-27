@@ -23,6 +23,8 @@ FLAGGED_CHUNK_PENALTY = 0.5
 
 # Floor for the per-stage candidate pool; the pool is max(pool_min, 4 * top_k).
 DEFAULT_POOL_MIN = 20
+_MAX_SESSION_ENTRIES = 256
+_MAX_SESSION_CHUNKS = 256
 
 
 @dataclass(frozen=True)
@@ -128,9 +130,16 @@ class HybridRetriever:
         self._session_chunks: dict[str, list[str]] = {}  # session_id -> list of chunk_ids seen
         self._session_lock = threading.Lock()
         self._dirty_tenants: set[str] = set()
+        self._dirty_lock = threading.Lock()
+        self._dirty_generation: dict[str, int] = {}
+        self._dirty_generation_counter = 0
 
     def update_chunks(
-        self, chunks: list[Chunk], tenant_id: str | None = None
+        self,
+        chunks: list[Chunk],
+        tenant_id: str | None = None,
+        *,
+        _expected_generation: int | None = None,
     ) -> None:
         """Refresh the lexical corpus from the caller's chunk records.
 
@@ -148,10 +157,16 @@ class HybridRetriever:
                 update(chunks, tenant_id=tenant_id)
             else:  # foreign index object without tenant support: legacy replace
                 self.bm25_index = BM25Index(chunks)
-        if tenant_id is None:
-            self._dirty_tenants.clear()
-        else:
-            self._dirty_tenants.discard(str(tenant_id))
+        with self._dirty_lock:
+            if tenant_id is None:
+                self._dirty_tenants.clear()
+                self._dirty_generation.clear()
+            else:
+                tenant = str(tenant_id)
+                current = self._dirty_generation.get(tenant)
+                if _expected_generation is None or current == _expected_generation:
+                    self._dirty_tenants.discard(tenant)
+                    self._dirty_generation.pop(tenant, None)
 
     def mark_tenant_dirty(self, tenant_id: str) -> None:
         """Defer this tenant's lexical refresh until the next retrieve (#264).
@@ -159,14 +174,23 @@ class HybridRetriever:
         Ingest endpoints mark instead of rebuilding per request, so a burst
         of uploads pays one O(corpus) BM25 rebuild, not one per request.
         """
-        self._dirty_tenants.add(str(tenant_id))
+        tenant = str(tenant_id)
+        with self._dirty_lock:
+            self._dirty_tenants.add(tenant)
+            self._dirty_generation_counter += 1
+            self._dirty_generation[tenant] = self._dirty_generation_counter
 
     def _flush_dirty_tenants(self) -> None:
-        if not self._dirty_tenants or self.vector_store is None:
-            return
-        dirty = sorted(self._dirty_tenants)
-        for tenant in dirty:
-            self.update_chunks(self.vector_store.get_all_chunks(tenant), tenant_id=tenant)
+        with self._dirty_lock:
+            if not self._dirty_tenants or self.vector_store is None:
+                return
+            dirty = {tenant: self._dirty_generation.get(tenant, 0) for tenant in self._dirty_tenants}
+        for tenant, gen in sorted(dirty.items()):
+            self.update_chunks(
+                self.vector_store.get_all_chunks(tenant),
+                tenant_id=tenant,
+                _expected_generation=gen,
+            )
 
     def record_session_chunks(self, session_id: str, chunk_ids: list[str]) -> None:
         """Record chunks seen in a session for grouping bias."""
@@ -177,6 +201,12 @@ class HybridRetriever:
             for cid in chunk_ids:
                 if cid not in existing:
                     existing.append(cid)
+            if len(existing) > _MAX_SESSION_CHUNKS:
+                del existing[: len(existing) - _MAX_SESSION_CHUNKS]
+            # bound total sessions (drop oldest)
+            self._session_chunks[session_id] = existing
+            while len(self._session_chunks) > _MAX_SESSION_ENTRIES:
+                self._session_chunks.pop(next(iter(self._session_chunks)))
 
     def session_chunks(self, session_id: str) -> list[str]:
         """Return chunks seen in a session."""

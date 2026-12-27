@@ -115,7 +115,7 @@ def _build_configured_keys(settings: Any) -> dict[str, "AuthIdentity"]:
             (
                 identity
                 for key, identity in configured.items()
-                if hmac.compare_digest(key, admin_key)
+                if hmac.compare_digest(key.encode("utf-8"), admin_key.encode("utf-8"))
             ),
             None,
         )
@@ -205,7 +205,7 @@ def _authenticate(api_key: str | None, tenant_header: str | None) -> AuthIdentit
         )
     identity = None
     for candidate, candidate_identity in _configured_keys().items():
-        if hmac.compare_digest(api_key, candidate):
+        if hmac.compare_digest(api_key.encode("utf-8"), candidate.encode("utf-8")):
             identity = candidate_identity
     if identity is None:
         raise HTTPException(

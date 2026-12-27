@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     ingest_rate_limit_per_minute: int = Field(300, ge=1)
     max_upload_mb: int = Field(default=25, gt=0)
     ocr_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="OCR_API_KEY")
+    enable_external_ocr: bool = False
     allow_private_provider_urls: bool = False
 
     # LiteLLM AI Gateway
@@ -159,8 +160,6 @@ def validate_production(s: Settings) -> None:
         for key in list(parsed.keys()) if isinstance(parsed, dict) else []:
             if _is_forbidden_production_secret(key):
                 raise RuntimeError("missing required secret: API_KEYS")
-    if not has_api_key_config and _is_forbidden_production_secret(s.api_key_secret):
-        raise RuntimeError("missing required secret: API_KEYS")
 
 
 @lru_cache

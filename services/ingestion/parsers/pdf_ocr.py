@@ -30,7 +30,7 @@ def ocr_page_text(
     *,
     deadline: float,
 ) -> str | None:
-    """OCR one PDF page locally, then use OCR.space if a key is configured."""
+    """OCR one PDF page locally, then use OCR.space only when explicitly enabled."""
     remaining = deadline - time.monotonic()
     if remaining <= 0 or page_width <= 0 or page_height <= 0:
         return None
@@ -84,9 +84,10 @@ def ocr_page_text(
 
     from packages.core.settings import get_settings
 
-    api_key = get_settings().ocr_api_key.get_secret_value().strip()
+    settings = get_settings()
+    api_key = settings.ocr_api_key.get_secret_value().strip()
     remaining = deadline - time.monotonic()
-    if not api_key or remaining <= 0:
+    if not settings.enable_external_ocr or not api_key or remaining <= 0:
         return None
 
     image_bytes = io.BytesIO()
