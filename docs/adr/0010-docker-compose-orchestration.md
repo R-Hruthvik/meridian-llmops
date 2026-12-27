@@ -6,7 +6,7 @@ We chose Docker Compose as the standard orchestration definition for local devel
 
 ## Current Status
 
-**Current state (verified 2026-10-13):** `docker compose up -d` starts Qdrant only. Neo4j, LiteLLM, Langfuse, and the app are under optional profiles. The app profile builds and runs the FastAPI service; the web UI is built/served separately by `start.sh`. Compose configuration is in `docker-compose.yml`.
+**Current state (verified 2026-12-27):** `docker compose up -d` starts Qdrant only. All optional profiles were removed; the app runs directly via `start.sh`, which also builds/serves the web UI. Compose configuration is in `docker-compose.yml`.
 
 ## Amendment (2026-12-26)
 

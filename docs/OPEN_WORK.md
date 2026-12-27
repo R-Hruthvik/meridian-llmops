@@ -29,7 +29,7 @@ router split, lifespan client close, Langfuse legacy call sites, health-bound op
 - `MemoryCoordinator` as sole eviction owner with per-store receipts (disk/vector/graph/lexical) and `health()`; no module exists and `pipeline.delete_document` hand-sequences stores. `verified open` (INGESTION_MEMORY_PHASED Task 3)
 - Large-document `max_chars` guard in `ingest_document`. `verified open` (INGESTION_MEMORY_PHASED Task 8)
 - Batched upserts and bounded embed cache (`index_chunks(chunks, batch_size=128)`, `lru_cache`). `verified open` (INGESTION_MEMORY_PHASED Task 7)
-- Stepwise Qdrant server upgrade 1.11 to 1.15 to 1.17 to 1.19; `qdrant-client==1.11.3` still pinned despite `query_points` code. `needs code check` (INGESTION_MEMORY; no compose file in repo)
+- Stepwise Qdrant server upgrade 1.11 to 1.15 to 1.17 to 1.19; `qdrant-client==1.11.3` and `qdrant/qdrant:v1.11.3` are pinned despite `query_points` code. `needs code check` (INGESTION_MEMORY)
 
 ## Gateway / API
 
@@ -45,9 +45,9 @@ router split, lifespan client close, Langfuse legacy call sites, health-bound op
 - `scripts/seed_demo.py --tenant demo` opt-in seeding (was checked done; file absent). `verified open` (OPS_DX_PHASED Task 4)
 - `GET /v1/eval/status` endpoint and badge (was checked done; no code match). `verified open` (OPS_DX_PHASED Task 6)
 - Node 22 pin in Dockerfile (currently apt `nodejs npm`). `verified open` (TECH_TRENDS_CATCHUP)
-- Raise stale floors and relock: `pydantic-settings>=2.14.2`, `deepeval>=4.0`, `qdrant-client>=1.15`, `langfuse>=4`, uvicorn/OTel/pydantic minors. `verified open` (TECH_TRENDS_CATCHUP)
+- Raise stale floors and relock: `pydantic-settings>=2.14.2`, `deepeval>=4.0`, `qdrant-client>=1.15`, `langfuse>=4`, uvicorn/pydantic minors. `verified open` (TECH_TRENDS_CATCHUP)
 - Langfuse server v4 plus SDK observation migration (call sites already v4-style; server pin unverifiable). `needs code check` (OPS_DX_PHASED Task 7)
-- LiteLLM re-pin and Qdrant image bump (compose file absent). `needs code check` (OPS_DX_PHASED Task 8)
+- LiteLLM re-pin and Qdrant image bump (`docker-compose.yml` pins `qdrant/qdrant:v1.11.3`; no standalone LiteLLM service). `needs code check` (OPS_DX_PHASED Task 8)
 - Blocking DeepEval gate via `assert_test` at Faithfulness >= 0.90 (current metric threshold 0.85, no `assert_test`). `needs code check` (OPS_DX_PHASED Task 6)
 
 ## Web / UX
