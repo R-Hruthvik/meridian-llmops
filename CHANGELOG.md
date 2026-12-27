@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2-stable] - 2026-12-27
+
+### Fixed
+
+- Hardened provider/client lifecycle: settings reload replaces live clients safely, streaming metadata is per-call, and non-idempotent completion retries are bounded.
+- Sanitized provider/base-URL and error surfaces; SSE error paths emit a terminal error frame.
+- Ingestion/storage hardening: atomic manifest/storage writes, locked in-memory indexes, bounded PDF/DOCX parsing, and `doc_id` path validation.
+- SQLite integrity: foreign keys/WAL/busy-timeout pragmas, schema bootstrap for sync ORM paths, and review status conflict guard.
+- Web Ask/Vault/Ops: streaming render batching/memoization, stale-load guards, and WCAG 2.2 AA focus/contrast/tab semantics fixes.
+
+### Added
+
+- `ENABLE_EXTERNAL_OCR` (default `false`) explicit opt-in gate before any external OCR page upload.
+
+### Changed
+
+- Ingest now writes relational ORM document/chunk rows (and review rows when present) so review/golden endpoints stay in sync with disk/Qdrant.
+- Removed standalone gateway app/start mode as internal cleanup; `services.rag_engine.app:app` is the sole server entrypoint.
+- Docs/CI cleanup: aligned ADRs/README/Open Work, tightened CI workflow, removed dead scripts/unused deps.
+
 ## [0.4.1-stable] - 2026-12-26
 
 ### Fixed
