@@ -14,7 +14,7 @@ Organised 2026-10-06. 759 `.md` files existed in the repo at that point; **51 we
 | Document | What it holds |
 |---|---|
 | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | Current runtime topology, query/streaming contracts, verification honesty, module map |
-| [`adr/`](adr/) | 25 architecture decision records. Each carries a `Status:` header — **check it before trusting the decision**, six have drifted from the code |
+| [`adr/`](adr/) | 25 architecture decision records. Each carries a `Status:` header — **check it before trusting the decision**; six are marked `Accepted (drifted)` with `Current state` notes and amendments describing what shipped |
 | [`agents/`](agents/) | How skills read the repo, GitHub issue conventions, triage labels |
 | [`OPEN_WORK.md`](OPEN_WORK.md) | Remaining work extracted from the archived plans, tagged by verification status |
 | [`RUNBOOK.md`](RUNBOOK.md) | Operations runbook: health checks, Qdrant server vs embedded backends, recreate gate, backup/restore, reindex |
@@ -48,7 +48,7 @@ Phases 0 and 1 — safety flags and request/response contracts — were broadly 
 | Status | Records | Meaning |
 |---|---|---|
 | `Accepted` | 0001, 0002, 0008, 0012, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025 | The code still does this |
-| `Accepted (drifted)` | 0003, 0004, 0005, 0009, 0010, 0011 | Still the intent; each carries a `Current state` note saying what actually shipped |
+| `Accepted (drifted)` | 0003, 0004, 0005, 0009, 0010, 0011 | Still the intent; each carries a `Current state` note or amendment saying what actually shipped |
 | `Superseded` | 0006, 0007, 0013 | A different approach replaced it. Kept because the record shows what was tried and why it was dropped |
 
 ## archive/ — not for reading

@@ -6,4 +6,4 @@ The deployment runs LiteLLM Proxy as a standalone service. Guardrail checks run 
 
 ## Current Status
 
-**Current state (verified 2026-10-13):** LiteLLM Proxy is available under the optional `gateway`/`app` Compose profiles; default Compose starts only Qdrant. The application also supports direct provider configuration. Guardrails are in-process rule checks; no NeMo Guardrails or Colang runtime is present.
+**Current state (verified 2026-12-27):** There is no standalone LiteLLM Proxy service or Compose profile. Compose is Qdrant-only; the application calls configured providers directly through `services/gateway/client.py`. Guardrails are in-process rule checks; no NeMo Guardrails or Colang runtime is present.

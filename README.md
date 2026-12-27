@@ -118,6 +118,8 @@ See `./start.sh --help` for startup options. For troubleshooting and recovery co
 
 ## Configuration
 
+This table lists the main startup variables only (partial). The full set of ~25 settings, including provider, reranker, OCR, and guardrail flags, is defined in [`packages/core/settings.py`](packages/core/settings.py).
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `APP_ENV` | `production` | `development` relaxes startup credential requirements. |
@@ -130,7 +132,7 @@ See `./start.sh --help` for startup options. For troubleshooting and recovery co
 | `INGEST_RATE_LIMIT_PER_MINUTE` | `300` | Bucket for POST `/v1/ingest`, `/v1/documents`, and seed endpoints. |
 | `EXPOSE_MODEL_INFO` | `true` | `false` limits `/v1/settings/llm/summary` to `{"configured": ...}`. |
 | `ALLOW_PRIVATE_PROVIDER_URLS` | `false` | Permit local/private provider endpoints (e.g. localhost LiteLLM). Link-local and reserved destinations stay blocked. |
-| `OCR_API_KEY` | — | Optional OCR.space fallback for pages local OCR cannot recover. |
+| `OCR_API_KEY` | — | Optional OCR.space fallback for pages local OCR cannot recover; requires `ENABLE_EXTERNAL_OCR=true` (default `false`). |
 
 ## API overview
 

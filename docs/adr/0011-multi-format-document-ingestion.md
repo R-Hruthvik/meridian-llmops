@@ -6,4 +6,4 @@ The ingestion pipeline supports multi-format parsing (PDF, Markdown, DOCX, HTML,
 
 ## Current Status
 
-**Current state (verified 2026-10-13):** PDF, Markdown, TXT, DOCX, and HTML parsers are used by the ingestion pipeline. Parsing uses `pypdf`, BeautifulSoup, and `python-docx` plus repository code; PyMuPDF and Unstructured are not dependencies. Scanned PDFs are detected/warned but OCR is not performed. See `services/ingestion/parsers/`.
+**Current state (verified 2026-12-27):** PDF, Markdown, TXT, DOCX, and HTML parsers are used by the ingestion pipeline. Parsing uses `pypdf`, BeautifulSoup, and `python-docx` plus repository code; PyMuPDF and Unstructured are not dependencies. Scanned PDF pages are recovered with bounded local Tesseract OCR (`pdf2image` + `pytesseract`); an OCR.space fallback is opt-in via `ENABLE_EXTERNAL_OCR` (default false) with `OCR_API_KEY`. See `services/ingestion/parsers/`.

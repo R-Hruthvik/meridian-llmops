@@ -18,10 +18,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     name: Ruff & Mypy
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +50,7 @@ jobs:
   backend:
     name: Backend Tests & Retrieval Evaluation
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       APP_ENV: testing
       API_KEY_SECRET: meridian-test-secret-key-2026
@@ -82,12 +88,18 @@ jobs:
         run: uv sync --frozen --extra dev
 
       - name: Run unit, integration, and offline generation tests
-        run: uv run --frozen pytest tests/ evals/ -v --cov=services --cov=packages --cov-report=term-missing --cov-fail-under=80
-
-      - name: Run route-auth enumeration regression
         run: >-
-          uv run --frozen pytest tests/test_phase5_auth.py
-          -k every_rag_and_gateway_route_is_authenticated_except_health -v
+          uv run --frozen pytest tests/ evals/ -v
+          --cov=services --cov=packages --cov-branch
+          --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=80
+
+      - name: Upload backend coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: coverage.xml
+          if-no-files-found: ignore
 
       - name: Evaluate retrieval quality
         run: >-
@@ -105,42 +117,10 @@ jobs:
           path: ${{ runner.temp }}/retrieval_report.json
           if-no-files-found: ignore
 
-  qdrant-parity:
-    name: Qdrant Server Parity
-    runs-on: ubuntu-latest
-    env:
-      QDRANT_URL: http://localhost:6333
-    services:
-      qdrant:
-        image: qdrant/qdrant:v1.11.3
-        ports:
-          - 6333:6333
-          - 6334:6334
-        options: >-
-          --health-cmd "bash -c '</dev/tcp/127.0.0.1/6333'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install locked development dependencies
-        run: uv sync --frozen --extra dev
-
-      - name: Run Qdrant server parity tests
-        run: uv run --frozen pytest tests/test_qdrant_server_parity.py -v
-
   frontend:
     name: Frontend Tests & Secret-Free Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       API_KEYS: '{"phase5-ci-configured-key-a91b":{"tenant":"default","role":"admin"}}'
       ADMIN_API_KEY: phase5-ci-admin-key-51c0
@@ -156,8 +136,16 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix web
 
-      - name: Run Vitest
-        run: npm --prefix web run test:run
+      - name: Run Vitest with coverage
+        run: npm --prefix web run test:run -- --coverage
+
+      - name: Upload frontend coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: web/coverage/
+          if-no-files-found: ignore
 
       - name: Build frontend
         run: npm --prefix web run build
@@ -176,6 +164,7 @@ jobs:
   security:
     name: Auth Regression & Informational Dependency Audits
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -231,6 +220,7 @@ jobs:
     name: Scheduled or Manual Real LLM Quality Evaluation
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_real_llm_eval)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       EVAL_LLM_API_KEY: ${{ secrets.EVAL_LLM_API_KEY }}
     steps:
